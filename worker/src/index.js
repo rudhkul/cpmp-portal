@@ -183,7 +183,8 @@ async function login(request, env) {
   }
   await env.DB.prepare('UPDATE students SET last_login = ?, fail_count = 0, fail_until = NULL WHERE roll = ?').bind(nowIso(), roll).run()
   const exp = Date.now() + SESSION_TTL_MS
-  return { token: await signToken({ sub: roll, role: 'student', exp, pv: s.pw_hash.slice(0, 12) }, env), role: 'student', exp }
+  const token = await signToken({ sub: roll, role: 'student', exp, pv: s.pw_hash.slice(0, 12) }, env)
+  return { token, role: 'student', exp, me: await me(env, { sub: roll }) }
 }
 
 async function setupPassword(request, env) {
@@ -199,7 +200,8 @@ async function setupPassword(request, env) {
   if (!res.meta.changes) throw new HttpError(409, 'A password is already set for this roll number.')
   await audit(env, roll, 'password-setup', '')
   const exp = Date.now() + SESSION_TTL_MS
-  return { token: await signToken({ sub: roll, role: 'student', exp, pv: hash.slice(0, 12) }, env), role: 'student', exp }
+  const token = await signToken({ sub: roll, role: 'student', exp, pv: hash.slice(0, 12) }, env)
+  return { token, role: 'student', exp, me: await me(env, { sub: roll }) }
 }
 
 async function changePassword(request, env, sess) {

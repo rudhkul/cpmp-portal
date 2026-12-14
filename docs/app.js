@@ -59,7 +59,7 @@
         try {
           const r = await api('/api/login', { method: 'POST', body: { roll: roll.value, password: pw.value } })
           if (r.setup) showSetup(r)
-          else { setToken('student', r.token, r.exp); await loadMe() }
+          else { setToken('student', r.token, r.exp); if (r.me) { state = r.me; renderDashboard() } else await loadMe() }
         } catch (e) { toast(e.message, true) } finally { btn.disabled = false }
       },
     },
@@ -92,7 +92,7 @@
           try {
             const t = await api('/api/setup', { method: 'POST', body: { roll: r.roll, password: pw.value } })
             setToken('student', t.token, t.exp)
-            await loadMe()
+            if (t.me) { state = t.me; renderDashboard() } else await loadMe()
           } catch (e) { toast(e.message, true) } finally { btn.disabled = false }
         },
       },

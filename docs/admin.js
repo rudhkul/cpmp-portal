@@ -1,0 +1,405 @@
+/* Coordinator page */
+(function () {
+  const { api, h, toast, fmtDate, fmtDateTime, csvDownload, getToken, setToken, openPdf } = window.CPMP
+  const app = document.getElementById('app')
+  const who = document.getElementById('who')
+  const A = (path, opts = {}) => api(path, { ...opts, role: 'admin' })
+
+  let D = null       // admin data
+  let tab = 'overview'
+  try { tab = sessionStorage.getItem('cpmp_tab') || 'overview' } catch { /* ignore */ }
+
+  const facMap = () => Object.fromEntries(D.faculty.map(f => [f.id, f]))
+  const cpMap = () => Object.fromEntries(D.cp.map(c => [c.roll, c]))
+  const allotMap = () => Object.fromEntries(D.allotment.map(a => [a.roll, a]))
+  const effTrack = s => (s.track === 'CP' && (cpMap()[s.roll] || {}).status === 'verified') ? 'CP' : 'MP'
+
+  async function start() {
+    if (getToken('admin')) {
+      try { await reload(); return } catch { setToken('admin', null) }
+    }
+    showLogin()
+  }
+
+  async function reload() {
+    D = await A('/api/admin/data')
+    render()
+  }
+
+  function showLogin() {
+    who.replaceChildren()
+    const pw = h('input', { type: 'password', autocomplete: 'current-password', required: true })
+    app.replaceChildren(h('div.card.login',
+      h('h2', 'Coordinator login'),
+      h('form', {
+        onsubmit: async ev => {
+          ev.preventDefault()
+          try {
+            const r = await api('/api/login', { method: 'POST', body: { roll: 'admin', password: pw.value } })
+            setToken('admin', r.token, r.exp)
+            await reload()
+          } catch (e) { toast(e.message, true) }
+        },
+      }, h('label', 'Password'), pw, h('div.actions', h('button', { type: 'submit' }, 'Log in')))))
+    pw.focus()
+  }
+
+  const TABS = [
+    ['overview', 'Overview'], ['cp', 'CP confirmations'], ['students', 'Students'],
+    ['allot', 'Allotment'], ['faculty', 'Faculty'], ['settings', 'Settings'], ['log', 'Log'],
+  ]
+
+  function render() {
+    who.replaceChildren(
+      h('span', D.settings.published === '1' ? 'Allotment PUBLISHED' : 'Allotment not published'),
+      h('button.ghost', { onclick: () => reload().then(() => toast('Refreshed.')) }, 'Refresh'),
+      h('button.ghost', { onclick: () => { setToken('admin', null); showLogin() } }, 'Log out'))
+    const nav = h('div.tabs', TABS.map(([id, label]) => h('button', {
+      class: tab === id ? 'on' : '',
+      onclick: () => { tab = id; try { sessionStorage.setItem('cpmp_tab', id) } catch { /* ignore */ } render() },
+    }, label)))
+    const body = { overview, cp: cpTab, students: studentsTab, allot: allotTab, faculty: facultyTab, settings: settingsTab, log: logTab }[tab]()
+    app.replaceChildren(nav, body)
+  }
+
+  function stat(n, l) { return h('div.stat', h('div.n', n), h('div.l', l)) }
+
+  // ── overview ──────────────────────────────────────────────────────────
+  function overview() {
+    const st = D.students
+    const cps = D.cp
+    const by = k => cps.filter(c => c.status === k).length
+    const chosen = st.filter(s => s.choices_at)
+    const eff = st.map(effTrack)
+    const demand = Object.fromEntries(D.faculty.map(f => [f.id, [0, 0, 0]]))
+    for (const s of chosen) [s.choice1, s.choice2, s.choice3].forEach((c, i) => { if (demand[c]) demand[c][i]++ })
+    const activeF = D.faculty.filter(f => f.active).length
+    const nCP = eff.filter(t => t === 'CP').length
+    const nMP = eff.length - nCP
+
+    return h('div',
+      h('div.stats',
+        stat(st.length, 'students on the list'),
+        stat(st.filter(s => s.has_password).length, 'have logged in'),
+        stat(chosen.length, 'submitted choices'),
+        stat(st.length - chosen.length, 'not yet submitted'),
+        stat(cps.length, 'CP confirmations uploaded'),
+        stat(by('submitted'), 'CP awaiting verification'),
+        stat(by('verified'), 'CP verified'),
+        stat(by('returned'), 'CP returned'),
+        stat(`${nCP} / ${nMP}`, 'CP / MP (verified CP only)'),
+        stat(activeF, 'active faculty')),
+      h('div.card', { style: 'margin-top:18px' },
+        h('h2', 'Seats per faculty member'),
+        h('p.sub', activeF ? `CP: ${Math.floor(nCP / activeF)} each, ${nCP % activeF} faculty get one more. MP: ${Math.floor(nMP / activeF)} each, ${nMP % activeF} faculty get one more. (Based on current entries.)` : 'No active faculty.'),
+        h('h3', 'Demand by faculty (number of students choosing)'),
+        h('div.tablewrap', h('table',
+          h('thead', h('tr', h('th', 'Faculty'), h('th.num', '1st'), h('th.num', '2nd'), h('th.num', '3rd'), h('th.num', 'Any'))),
+          h('tbody', D.faculty.filter(f => f.active)
+            .map(f => [f, demand[f.id]])
+            .sort((a, b) => (b[1][0] - a[1][0]) || (b[1][0] + b[1][1] + b[1][2]) - (a[1][0] + a[1][1] + a[1][2]))
+            .map(([f, d]) => h('tr', h('td', f.name), h('td.num', d[0]), h('td.num', d[1]), h('td.num', d[2]), h('td.num', d[0] + d[1] + d[2]))))))),
+      h('div.card',
+        h('h2', 'Deadlines'),
+        h('dl.kv',
+          h('dt', 'CP confirmation'), h('dd', fmtDateTime(D.settings.cp_deadline)),
+          h('dt', 'CPI and choices'), h('dd', fmtDateTime(D.settings.choices_deadline)),
+          h('dt', 'Allotment target'), h('dd', D.settings.allotment_target || '')),
+        h('div.actions', h('button.ghost', { onclick: exportAll }, 'Download all data (CSV)'))))
+  }
+
+  function exportAll() {
+    const F = facMap(); const C = cpMap(); const AL = allotMap()
+    const rows = [['Roll no.', 'Name', 'Division', 'E-mail', 'Mobile', 'Declared type', 'Allotted as', 'CPI (student)', 'CPI (official)',
+      'Choice 1', 'Choice 2', 'Choice 3', 'Choices saved', 'CP status', 'NOC issued', 'Company', 'Location', 'Project area', 'Design task',
+      'Industry supervisor', 'Designation', 'Ind. sup. e-mail', 'Ind. sup. phone', 'Start', 'End', 'Stipend', 'Document', 'Document date',
+      'CP remark', 'Supervisor', 'Allotment basis', 'Merit rank']]
+    for (const s of D.students) {
+      const c = C[s.roll] || {}; const a = AL[s.roll] || {}
+      rows.push([s.roll, s.name, s.division, s.email, s.phone, s.track, a.track || effTrack(s), s.cpi, s.cpi_official,
+        (F[s.choice1] || {}).name, (F[s.choice2] || {}).name, (F[s.choice3] || {}).name, s.choices_at ? fmtDateTime(s.choices_at) : '',
+        c.status, c.noc_issued ? 'Yes' : '', c.company, c.location, c.project_area, c.design_task, c.ind_sup_name, c.ind_sup_desig,
+        c.ind_sup_email, c.ind_sup_phone, c.start_date, c.end_date, c.stipend, c.evidence_type, c.confirmed_on, c.remark,
+        (F[a.faculty_id] || {}).name, a.basis, a.rank])
+    }
+    csvDownload(`CP_MP_all_data_${new Date().toISOString().slice(0, 10)}.csv`, rows)
+  }
+
+  // ── CP confirmations ─────────────────────────────────────────────────
+  let cpFilter = 'submitted'
+  function cpTab() {
+    const S = Object.fromEntries(D.students.map(s => [s.roll, s]))
+    const list = D.cp.filter(c => cpFilter === 'all' || c.status === cpFilter).sort((a, b) => (a.submitted_at < b.submitted_at ? -1 : 1))
+    const sel = h('select', { style: 'max-width:240px', onchange: e => { cpFilter = e.target.value; render() } },
+      [['submitted', 'Awaiting verification'], ['verified', 'Verified'], ['returned', 'Returned'], ['all', 'All']]
+        .map(([v, l]) => h('option', { value: v, selected: cpFilter === v }, `${l} (${v === 'all' ? D.cp.length : D.cp.filter(c => c.status === v).length})`)))
+    return h('div',
+      h('div.toolbar', sel, h('span.small.muted', 'Check the PDF, the company details and the design task, then verify or return with a remark.')),
+      list.length ? list.map(c => cpItem(c, S[c.roll] || {})) : h('p.muted', 'Nothing here.'))
+  }
+
+  function cpItem(c, s) {
+    const remark = h('input', { value: c.remark || '', placeholder: 'Remark to the student (shown to them)' })
+    const noc = h('input', { type: 'checkbox', checked: !!c.noc_issued })
+    const act = async status => {
+      try {
+        await A('/api/admin/cp/review', { method: 'POST', body: { roll: c.roll, status, remark: remark.value, noc_issued: noc.checked } })
+        toast(`${c.roll}: ${status}.`)
+        await reload()
+      } catch (e) { toast(e.message, true) }
+    }
+    const badge = { submitted: h('span.badge.info', 'Awaiting'), verified: h('span.badge.ok', 'Verified'), returned: h('span.badge.bad', 'Returned') }[c.status]
+    return h('div.card',
+      h('h2', `${c.roll} · ${s.name || ''} `, badge),
+      h('p.sub', `${c.company}, ${c.location} · submitted ${fmtDateTime(c.submitted_at)}${c.reviewed_at ? ' · reviewed ' + fmtDateTime(c.reviewed_at) : ''}`),
+      h('dl.kv',
+        h('dt', 'Project area'), h('dd', c.project_area || ''),
+        h('dt', 'Design task'), h('dd', c.design_task || h('span.badge.warn', 'not given yet')),
+        h('dt', 'Industry supervisor'), h('dd', [c.ind_sup_name, c.ind_sup_desig].filter(Boolean).join(', ')),
+        h('dt', 'Contact'), h('dd', [c.ind_sup_email, c.ind_sup_phone].filter(Boolean).join(' · ')),
+        h('dt', 'Period'), h('dd', `${fmtDate(c.start_date)}${c.end_date ? ' to ' + fmtDate(c.end_date) : ''}${c.stipend ? ' · stipend ' + c.stipend : ''}`),
+        h('dt', 'Document'), h('dd', `${c.evidence_type || ''} dated ${fmtDate(c.confirmed_on)} · `,
+          h('a', { href: '#', onclick: e => { e.preventDefault(); openPdf('/api/admin/cp/file?roll=' + encodeURIComponent(c.roll), 'admin') } }, 'open PDF')),
+        h('dt', 'Student'), h('dd', `${s.email || ''}${s.phone ? ' · ' + s.phone : ''} · CPI ${s.cpi ?? '-'}`)),
+      h('label', 'Remark'), remark,
+      h('label', { style: 'display:flex;gap:8px;align-items:center;font-weight:400' }, noc, 'NOC issued (clause 6(iv); design task confirmed with the company under 6(xvii))'),
+      h('div.actions',
+        h('button', { onclick: () => act('verified') }, 'Verify'),
+        h('button.danger', { onclick: () => act('returned') }, 'Return for correction'),
+        c.status !== 'submitted' ? h('button.ghost', { onclick: () => act('submitted') }, 'Back to awaiting') : null))
+  }
+
+  // ── students ─────────────────────────────────────────────────────────
+  let q = ''
+  function studentsTab() {
+    const F = facMap(); const C = cpMap(); const AL = allotMap()
+    const search = h('input', { type: 'search', placeholder: 'Search roll no. or name', value: q })
+    const tbody = h('tbody')
+    const draw = () => {
+      const needle = search.value.trim().toLowerCase()
+      q = search.value
+      tbody.replaceChildren(...D.students
+        .filter(s => !needle || s.roll.toLowerCase().includes(needle) || s.name.toLowerCase().includes(needle))
+        .map(s => {
+          const c = C[s.roll]
+          const cpiIn = h('input.cpi', { type: 'number', step: '0.01', min: 0, max: 10, value: s.cpi_official ?? '', title: 'Official CPI (used for merit if filled)' })
+          cpiIn.addEventListener('change', async () => {
+            try {
+              await A('/api/admin/cpi', { method: 'POST', body: { rows: [{ roll: s.roll, cpi: cpiIn.value === '' ? null : cpiIn.value }] } })
+              s.cpi_official = cpiIn.value === '' ? null : Number(cpiIn.value)
+              toast(`Official CPI saved for ${s.roll}.`)
+            } catch (e) { toast(e.message, true) }
+          })
+          const mismatch = s.cpi_official !== null && s.cpi !== null && Math.abs(s.cpi_official - s.cpi) > 0.005
+          return h('tr',
+            h('td', s.roll), h('td', s.name), h('td', s.division || ''),
+            h('td', s.has_password ? h('span.badge.ok', 'yes') : h('span.badge', 'no')),
+            h('td', s.track || ''),
+            h('td', c ? h('span', { class: 'badge ' + ({ verified: 'ok', returned: 'bad', submitted: 'info' }[c.status]) }, c.status) : ''),
+            h('td.num', s.cpi ?? '', mismatch ? h('span.badge.bad', { title: 'differs from official' }, '!') : null),
+            h('td', cpiIn),
+            h('td.small', [s.choice1, s.choice2, s.choice3].map(x => (F[x] || {}).name).filter(Boolean).join(' | ')),
+            h('td.small', AL[s.roll] ? (F[AL[s.roll].faculty_id] || {}).name : ''),
+            h('td',
+              h('button.small.ghost', {
+                disabled: !s.has_password,
+                onclick: async () => {
+                  if (!confirm(`Clear the password of ${s.roll} ${s.name}? The student will set a new one at the next login.`)) return
+                  try { await A('/api/admin/reset-password', { method: 'POST', body: { roll: s.roll } }); toast('Password cleared.'); await reload() } catch (e) { toast(e.message, true) }
+                },
+              }, 'Reset password')))
+        }))
+    }
+    search.addEventListener('input', draw)
+    draw()
+
+    const bulkCpi = h('textarea', { placeholder: '23BME002, 8.45\n23BME003, 7.90' })
+    const bulkStudents = h('textarea', { placeholder: '23BME150, Student Name, Div-1' })
+    return h('div',
+      h('div.toolbar', search, h('span.small.muted', `${D.students.length} students. "Official CPI" overrides the student's own entry for the merit order.`)),
+      h('div.tablewrap', h('table',
+        h('thead', h('tr', ['Roll no.', 'Name', 'Div', 'Login', 'Type', 'CP', 'CPI (own)', 'CPI (official)', 'Choices', 'Allotted', ''].map(t => h('th', t)))),
+        tbody)),
+      h('div.grid', { style: 'margin-top:18px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))' },
+        h('div.card',
+          h('h2', 'Paste official CPI'),
+          h('p.sub', 'One student per line: roll number, CPI. From the ERP or exam section export.'),
+          bulkCpi,
+          h('div.actions', h('button', {
+            onclick: async () => {
+              const rows = bulkCpi.value.split(/\n/).map(l => l.split(/[,\t;]/).map(x => x.trim())).filter(r => r[0]).map(([roll, cpi]) => ({ roll, cpi }))
+              try { const r = await A('/api/admin/cpi', { method: 'POST', body: { rows } }); toast(`${r.count} CPI values saved.`); await reload() } catch (e) { toast(e.message, true) }
+            },
+          }, 'Save CPI values'))),
+        h('div.card',
+          h('h2', 'Add or update students'),
+          h('p.sub', 'One per line: roll number, name, division. Existing roll numbers are updated.'),
+          bulkStudents,
+          h('div.actions', h('button', {
+            onclick: async () => {
+              const students = bulkStudents.value.split(/\n/).map(l => l.split(/[,\t;]/).map(x => x.trim())).filter(r => r[0]).map(([roll, name, division]) => ({ roll, name, division }))
+              try { const r = await A('/api/admin/students', { method: 'POST', body: { students } }); toast(`${r.count} students saved.`); await reload() } catch (e) { toast(e.message, true) }
+            },
+          }, 'Save students'),
+          h('button.danger', {
+            onclick: async () => {
+              const roll = prompt('Roll number to REMOVE from the portal (deletes their entries and CP file):')
+              if (!roll) return
+              try { await A('/api/admin/students/delete', { method: 'POST', body: { roll } }); toast('Removed.'); await reload() } catch (e) { toast(e.message, true) }
+            },
+          }, 'Remove a student')))))
+  }
+
+  // ── allotment ────────────────────────────────────────────────────────
+  function allotTab() {
+    const F = facMap(); const AL = allotMap()
+    const S = Object.fromEntries(D.students.map(s => [s.roll, s]))
+    const published = D.settings.published === '1'
+    const pending = D.cp.filter(c => c.status === 'submitted').length
+    const notChosen = D.students.filter(s => !s.choices_at).length
+    const active = D.faculty.filter(f => f.active)
+
+    const run = async () => {
+      if (D.allotment.length && !confirm('Run the allotment again? Allotments you set by hand are kept; all others are recomputed.')) return
+      try {
+        const r = await A('/api/admin/allot/run', { method: 'POST', body: { keepFixed: true } })
+        toast(`Allotted ${r.count} students.`)
+        if (r.warnings.length) alert(r.warnings.join('\n'))
+        await reload()
+      } catch (e) { toast(e.message, true) }
+    }
+    const publish = async val => {
+      if (val && !confirm('Publish the allotment? Students will see their supervisor and the full list, and choices close.')) return
+      try { await A('/api/admin/allot/publish', { method: 'POST', body: { published: val } }); toast(val ? 'Published.' : 'Unpublished.'); await reload() } catch (e) { toast(e.message, true) }
+    }
+
+    const counts = Object.fromEntries(D.faculty.map(f => [f.id, { CP: [], MP: [] }]))
+    for (const a of D.allotment) if (counts[a.faculty_id]) counts[a.faculty_id][a.track].push(a.roll)
+
+    const facTable = h('div.tablewrap', h('table',
+      h('thead', h('tr', h('th', 'Faculty'), h('th.num', 'CP'), h('th.num', 'MP'), h('th.num', 'Total'), h('th', 'Students'))),
+      h('tbody', D.faculty.filter(f => f.active || counts[f.id].CP.length + counts[f.id].MP.length).map(f => {
+        const c = counts[f.id]
+        return h('tr', h('td', f.name), h('td.num', c.CP.length), h('td.num', c.MP.length), h('td.num', c.CP.length + c.MP.length),
+          h('td.small', [...c.CP.map(r => `${r} ${(S[r] || {}).name || ''} (CP)`), ...c.MP.map(r => `${r} ${(S[r] || {}).name || ''}`)].join('; ')))
+      }))))
+
+    const facOptions = sel => [h('option', { value: '' }, '-'), ...active.map(f => h('option', { value: f.id, selected: sel === f.id }, f.name))]
+    const studentRows = [...D.allotment].sort((a, b) => a.track.localeCompare(b.track) || (a.rank ?? 999) - (b.rank ?? 999)).map(a => {
+      const s = S[a.roll] || {}
+      const sel = h('select', { disabled: published }, facOptions(a.faculty_id))
+      sel.addEventListener('change', async () => {
+        try { await A('/api/admin/allot/set', { method: 'POST', body: { roll: a.roll, faculty_id: sel.value } }); toast(`${a.roll} set by hand.`); await reload() } catch (e) { toast(e.message, true) }
+      })
+      const ch = [s.choice1, s.choice2, s.choice3].map(x => (F[x] || {}).name || '-')
+      return h('tr',
+        h('td', a.track), h('td.num', a.rank ?? ''), h('td', a.roll), h('td', s.name || ''),
+        h('td.num', s.cpi_official ?? s.cpi ?? ''), h('td.small', ch.join(' | ')), h('td', sel),
+        h('td.small', a.basis, a.fixed ? ' ' : null, a.fixed ? h('button.small.ghost', {
+          disabled: published,
+          onclick: async () => { try { await A('/api/admin/allot/set', { method: 'POST', body: { roll: a.roll, faculty_id: '' } }); toast('Released; it will be recomputed on the next run.'); await reload() } catch (e) { toast(e.message, true) } },
+        }, 'release') : null))
+    })
+
+    const exportFacultyWise = () => {
+      const rows = [['Supervisor', 'Supervisor e-mail', 'Type', 'Roll no.', 'Name', 'Student e-mail', 'Mobile', 'Company (CP)', 'Basis']]
+      const C = cpMap()
+      for (const f of D.faculty) {
+        for (const t of ['CP', 'MP']) {
+          for (const r of counts[f.id][t]) {
+            const s = S[r] || {}
+            rows.push([f.name, f.email, t, r, s.name, s.email, s.phone, t === 'CP' ? (C[r] || {}).company : '', (AL[r] || {}).basis])
+          }
+        }
+      }
+      csvDownload(`Supervisor_allotment_${new Date().toISOString().slice(0, 10)}.csv`, rows)
+    }
+
+    return h('div',
+      pending ? h('div.note.warn', `${pending} CP confirmation(s) are still awaiting verification. Unverified CP students are allotted as MP.`) : null,
+      notChosen ? h('div.note.warn', `${notChosen} student(s) have not submitted choices. They are placed last, with the faculty who have the fewest students.`) : null,
+      h('div.card',
+        h('h2', 'Allotment ', published ? h('span.badge.ok', 'Published') : D.allotment.length ? h('span.badge.info', 'Draft') : h('span.badge', 'Not run')),
+        h('p.sub', 'Merit order by CPI (official CPI if entered, else the student\'s entry); ties by earlier submission, then roll number. CP and MP are allotted separately, so that each faculty member gets an equal share of each. A student who finds all three choices full is placed with the faculty member who has the fewest students.'),
+        h('div.actions',
+          h('button', { onclick: run, disabled: published }, D.allotment.length ? 'Run again' : 'Run allotment'),
+          published ? h('button.danger', { onclick: () => publish(false) }, 'Unpublish') : h('button', { onclick: () => publish(true), disabled: !D.allotment.length }, 'Publish to students'),
+          h('button.ghost', { onclick: exportFacultyWise, disabled: !D.allotment.length }, 'Download faculty-wise list (CSV)'))),
+      D.allotment.length ? h('div',
+        h('div.card', h('h2', 'Faculty-wise'), facTable),
+        h('div.card', h('h2', 'Student-wise'), h('p.sub', 'Changing a supervisor here marks the allotment as set by hand; it is kept when the allotment is run again.'),
+          h('div.tablewrap', h('table',
+            h('thead', h('tr', ['Type', 'Rank', 'Roll no.', 'Name', 'CPI', 'Choices', 'Supervisor', 'Basis'].map(t => h('th', t)))),
+            h('tbody', studentRows))))) : null)
+  }
+
+  // ── faculty ──────────────────────────────────────────────────────────
+  function facultyTab() {
+    const save = async f => {
+      try { await A('/api/admin/faculty', { method: 'POST', body: f }); toast('Saved.'); await reload() } catch (e) { toast(e.message, true) }
+    }
+    const id = h('input', { placeholder: 'e-mail id before @, e.g. firstname.lastname' })
+    const name = h('input', { placeholder: 'Dr. Full Name' })
+    const email = h('input', { placeholder: 'name@sot.pdpu.ac.in' })
+    return h('div',
+      h('div.card',
+        h('h2', 'Faculty available as supervisors'),
+        h('p.sub', 'Untick a faculty member to remove them from the choice list and from the allotment (e.g. on leave). Students who already chose them keep their other choices.'),
+        h('div.tablewrap', h('table',
+          h('thead', h('tr', h('th', 'Active'), h('th', 'Name'), h('th', 'E-mail'))),
+          h('tbody', D.faculty.map(f => h('tr',
+            h('td', h('input', { type: 'checkbox', checked: !!f.active, onchange: e => save({ ...f, active: e.target.checked }) })),
+            h('td', f.name), h('td', f.email || ''))))))),
+      h('div.card',
+        h('h2', 'Add a faculty member'),
+        h('div.row', h('div', h('label', 'Id'), id), h('div', h('label', 'Name'), name), h('div', h('label', 'E-mail'), email)),
+        h('div.actions', h('button', { onclick: () => save({ id: id.value, name: name.value, email: email.value, active: true, sort: D.faculty.length }) }, 'Add'))))
+  }
+
+  // ── settings ─────────────────────────────────────────────────────────
+  function toLocalInput(iso) {
+    const d = new Date(iso)
+    if (isNaN(d)) return ''
+    const ist = new Date(d.getTime() + 5.5 * 3600 * 1000)
+    return ist.toISOString().slice(0, 16)
+  }
+
+  function settingsTab() {
+    const cpd = h('input', { type: 'datetime-local', value: toLocalInput(D.settings.cp_deadline) })
+    const chd = h('input', { type: 'datetime-local', value: toLocalInput(D.settings.choices_deadline) })
+    const tgt = h('input', { value: D.settings.allotment_target || '' })
+    const notice = h('textarea', { placeholder: 'Shown at the top of every student page. Leave empty for none.' })
+    notice.value = D.settings.notice || ''
+    return h('div.card', { style: 'max-width:640px' },
+      h('h2', 'Dates and notice'),
+      h('p.sub', 'Times are Indian Standard Time.'),
+      h('label', 'Last date for CP confirmation'), cpd,
+      h('label', 'Last date for CPI and choices'), chd,
+      h('label', 'Allotment to be published by (text shown in the timeline)'), tgt,
+      h('label', 'Notice to students'), notice,
+      h('div.actions', h('button', {
+        onclick: async () => {
+          try {
+            await A('/api/admin/settings', {
+              method: 'POST',
+              body: { cp_deadline: cpd.value + ':59+05:30', choices_deadline: chd.value + ':59+05:30', allotment_target: tgt.value, notice: notice.value },
+            })
+            toast('Settings saved.'); await reload()
+          } catch (e) { toast(e.message, true) }
+        },
+      }, 'Save')))
+  }
+
+  // ── log ──────────────────────────────────────────────────────────────
+  function logTab() {
+    const box = h('div', h('p.muted', 'Loading...'))
+    A('/api/admin/audit').then(({ rows }) => {
+      box.replaceChildren(h('div.tablewrap', h('table',
+        h('thead', h('tr', h('th', 'Time'), h('th', 'Who'), h('th', 'Action'), h('th', 'Detail'))),
+        h('tbody', rows.map(r => h('tr', h('td.small', fmtDateTime(r.at)), h('td', r.actor), h('td', r.action), h('td.small', r.detail || '')))))))
+    }).catch(e => box.replaceChildren(h('p', e.message)))
+    return box
+  }
+
+  start()
+})()

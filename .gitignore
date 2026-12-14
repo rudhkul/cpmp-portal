@@ -1,0 +1,6 @@
+node_modules/
+private/
+worker/.dev.vars
+worker/.wrangler/
+.admin_password
+*.log

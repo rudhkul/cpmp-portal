@@ -1,0 +1,22 @@
+# ME CP/MP project portal API (Cloudflare Workers free plan)
+name = "cpmp-portal-api"
+main = "src/index.js"
+compatibility_date = "2025-06-01"
+
+[vars]
+# Origins allowed to call the API: the GitHub Pages site, plus local testing.
+ALLOWED_ORIGINS = "https://rudhkul.github.io,http://localhost:8000,http://127.0.0.1:8000"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "cpmp-portal"
+database_id = "REPLACE_WITH_D1_ID"
+
+[[kv_namespaces]]
+binding = "FILES"
+id = "REPLACE_WITH_KV_ID"
+
+# Secrets (set with `npx wrangler secret put NAME`, never committed):
+#   SESSION_SECRET  random, >= 32 characters
+#   PEPPER          random, >= 32 characters (changing it invalidates all student passwords)
+#   ADMIN_PASSWORD  coordinator login password

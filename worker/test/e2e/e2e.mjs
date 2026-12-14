@@ -104,6 +104,25 @@ assert.equal(me36.cp.status, 'returned'); assert.equal(me36.cp.remark, 'Letter u
   const fd = new FormData(); fd.append('company', 'x')
   assert.equal((await call('/api/me/cp', { method: 'POST', form: fd, token: tokens[cpRolls[0]] })).status, 403)
 }
+// returned student re-submits: remark cleared, status back to submitted
+{
+  const fd = new FormData()
+  Object.entries({ company: 'Acme fixed', location: 'Ahmedabad', ind_sup_name: 'Mr. X', ind_sup_email: 'x@acme.com', start_date: '2027-01-04', evidence_type: 'Offer letter', confirmed_on: '2026-12-01', project_area: 'Fixture design' }).forEach(([k, v]) => fd.append(k, v))
+  fd.append('file', pdf, 'signed.pdf')
+  assert.equal((await call('/api/me/cp', { method: 'POST', form: fd, token: tokens[cpRolls[36]] })).status, 200)
+  const m = (await call('/api/me', { token: tokens[cpRolls[36]] })).data
+  assert.equal(m.cp.status, 'submitted'); assert.equal(m.cp.remark, null)
+  assert.equal((await call('/api/me/cp/file', { token: tokens[cpRolls[36]] })).status, 200)
+  // put it back to returned so the counts below hold
+  await call('/api/admin/cp/review', { method: 'POST', token: adm, body: { roll: cpRolls[36], status: 'returned', remark: 'again' } })
+}
+// empty CPI rejected
+assert.equal((await call('/api/me/choices', { method: 'POST', token: tokens[rolls[61]], body: { track: 'MP', cpi: '', phone: '9876543210', choice1: fac[0], choice2: fac[1], choice3: fac[2] } })).status, 400)
+// unmatched roll reported in CPI paste
+{
+  const r = (await call('/api/admin/cpi', { method: 'POST', token: adm, body: { rows: [{ roll: '23BME0145', cpi: 8 }] } })).data
+  assert.deepEqual(r.unmatched, ['23BME0145'])
+}
 // official CPI for one student
 assert.equal((await call('/api/admin/cpi', { method: 'POST', token: adm, body: { rows: [{ roll: rolls[100], cpi: 9.99 }] } })).status, 200)
 // admin file
@@ -135,6 +154,10 @@ await call('/api/admin/allot/run', { method: 'POST', token: adm, body: {} })
 const d2 = (await call('/api/admin/data', { token: adm })).data
 assert.equal(d2.allotment.find(a => a.roll === target.roll).faculty_id, fac[31])
 
+// publish refused when allotment is stale (a CP verified after the run)
+await call('/api/admin/cp/review', { method: 'POST', token: adm, body: { roll: cpRolls[38], status: 'verified' } })
+assert.equal((await call('/api/admin/allot/publish', { method: 'POST', token: adm, body: { published: true } })).status, 409)
+await call('/api/admin/cp/review', { method: 'POST', token: adm, body: { roll: cpRolls[38], status: 'submitted' } })
 // publish
 assert.equal((await call('/api/admin/allot/publish', { method: 'POST', token: adm, body: { published: true } })).status, 200)
 const me1 = (await call('/api/me', { token: tokens[rolls[1]] })).data
@@ -144,9 +167,15 @@ assert.equal(list.data.rows.length, 145)
 assert.equal((await call('/api/me/choices', { method: 'POST', token: tokens[rolls[2]], body: { track: 'MP', cpi: 8, phone: '9876543210', choice1: fac[0], choice2: fac[1], choice3: fac[2] } })).status, 403)
 assert.equal((await call('/api/admin/allot/run', { method: 'POST', token: adm, body: {} })).status, 409)
 
+// verified CP student cannot switch to MP (publish lock also applies)
+assert.equal((await call('/api/me/choices', { method: 'POST', token: tokens[cpRolls[0]], body: { track: 'MP', cpi: '8', phone: '9876543210', choice1: fac[0], choice2: fac[1], choice3: fac[2] } })).status, 403)
+
 // password reset invalidates session
 assert.equal((await call('/api/admin/reset-password', { method: 'POST', token: adm, body: { roll: rolls[5] } })).status, 200)
 assert.equal((await call('/api/me', { token: tokens[rolls[5]] })).status, 401)
 assert.equal((await call('/api/login', { method: 'POST', body: { roll: rolls[5], password: '' } })).data.setup, true)
 
+// lockout after 8 wrong passwords
+for (let i = 0; i < 8; i++) await call('/api/login', { method: 'POST', body: { roll: rolls[7], password: 'nope-nope' } })
+assert.equal((await call('/api/login', { method: 'POST', body: { roll: rolls[7], password: 'pass-' + rolls[7] } })).status, 429)
 console.log('E2E OK')

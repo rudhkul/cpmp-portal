@@ -161,7 +161,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .tabs button { background: transparent; color: var(--muted); border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 12px; }
 .tabs button.on { color: var(--accent); border-bottom-color: var(--accent); }
 
-.tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 9px; }
+.tablewrap { overflow: auto; max-height: 75vh; border: 1px solid var(--line); border-radius: 9px; }
 table { border-collapse: collapse; width: 100%; font-size: 13.5px; background: var(--panel); }
 th, td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); background: var(--bg); position: sticky; top: 0; }

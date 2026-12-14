@@ -17,7 +17,9 @@ CREATE TABLE IF NOT EXISTS students (
   choice3      TEXT,
   choices_at   TEXT,
   updated_at   TEXT,
-  is_test      INTEGER DEFAULT 0  -- test accounts: never allotted or counted
+  is_test      INTEGER DEFAULT 0,  -- test accounts: never allotted or counted
+  fail_count   INTEGER DEFAULT 0,
+  fail_until   TEXT
 );
 
 CREATE TABLE IF NOT EXISTS cp_submissions (
@@ -42,7 +44,8 @@ CREATE TABLE IF NOT EXISTS cp_submissions (
   status          TEXT DEFAULT 'submitted',
   remark          TEXT,
   reviewed_at     TEXT,
-  noc_issued      INTEGER DEFAULT 0
+  noc_issued      INTEGER DEFAULT 0,
+  uploads         INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS faculty (

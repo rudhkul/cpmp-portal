@@ -60,8 +60,9 @@ export function computeAllotment({ students, faculty, fixed = {} }) {
       if (fx && facIds.has(fx)) {
         load[fx]++
         total[fx]++
-        rows.push({ roll: s.roll, faculty_id: fx, track, basis: 'Set by coordinator', rank: null })
+        rows.push({ roll: s.roll, faculty_id: fx, track, basis: 'Set by coordinator', rank: null, fixed: true })
       } else {
+        if (fx) warnings.push(`${s.roll}: hand-set supervisor is no longer active; allotted again by the rules.`)
         free.push(s)
       }
     }

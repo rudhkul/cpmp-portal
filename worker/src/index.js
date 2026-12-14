@@ -10,6 +10,9 @@ const SESSION_TTL_MS = 12 * 60 * 60 * 1000
 const MAX_PDF_BYTES = 5 * 1024 * 1024
 const PBKDF2_ITERATIONS = 10000
 const ROLL_RE = /^[0-9]{2}B[A-Z]{2,3}[0-9]{3}D?$/
+const MAX_UPLOADS = 10            // PDF uploads per student (protects the KV daily write limit)
+const MAX_FAILS = 8               // wrong passwords before a 15-minute lock
+const LOCK_MS = 15 * 60 * 1000
 
 // ── helpers ─────────────────────────────────────────────────────────────
 
@@ -165,12 +168,20 @@ async function login(request, env) {
     return { token: await signToken({ sub: 'admin', role: 'admin', exp, pv: await adminFingerprint(env) }, env), role: 'admin', exp }
   }
 
-  const s = await env.DB.prepare('SELECT roll, name, pw_hash, pw_salt FROM students WHERE roll = ?').bind(roll).first()
+  const s = await env.DB.prepare('SELECT roll, name, pw_hash, pw_salt, fail_count, fail_until FROM students WHERE roll = ?').bind(roll).first()
   if (!s) throw new HttpError(404, 'This roll number is not on the Semester VII ME list. Contact the project coordinator.')
   if (!s.pw_hash) return { setup: true, roll: s.roll, name: s.name }
+  if (s.fail_until && Date.parse(s.fail_until) > Date.now()) {
+    throw new HttpError(429, 'Too many wrong passwords. Try again after 15 minutes, or ask the project coordinator to reset your password.')
+  }
   const { hash } = await hashPassword(password, s.pw_salt, env)
-  if (!timingSafeEqual(hash, s.pw_hash)) throw new HttpError(401, 'Wrong password. If you forgot it, ask the project coordinator to reset it.')
-  await env.DB.prepare('UPDATE students SET last_login = ? WHERE roll = ?').bind(nowIso(), roll).run()
+  if (!timingSafeEqual(hash, s.pw_hash)) {
+    const fails = (s.fail_count || 0) + 1
+    const until = fails >= MAX_FAILS ? new Date(Date.now() + LOCK_MS).toISOString() : null
+    await env.DB.prepare('UPDATE students SET fail_count = ?, fail_until = ? WHERE roll = ?').bind(until ? 0 : fails, until, roll).run()
+    throw new HttpError(401, 'Wrong password. If you forgot it, ask the project coordinator to reset it.')
+  }
+  await env.DB.prepare('UPDATE students SET last_login = ?, fail_count = 0, fail_until = NULL WHERE roll = ?').bind(nowIso(), roll).run()
   const exp = Date.now() + SESSION_TTL_MS
   return { token: await signToken({ sub: roll, role: 'student', exp, pv: s.pw_hash.slice(0, 12) }, env), role: 'student', exp }
 }
@@ -207,16 +218,16 @@ async function changePassword(request, env, sess) {
 // ── student ─────────────────────────────────────────────────────────────
 
 async function me(env, sess) {
-  const s = await env.DB.prepare(`SELECT roll, name, email, division, phone, track, cpi, cpi_official,
-      choice1, choice2, choice3, choices_at, updated_at FROM students WHERE roll = ?`).bind(sess.sub).first()
-  const cp = await env.DB.prepare('SELECT * FROM cp_submissions WHERE roll = ?').bind(sess.sub).first()
-  const settings = await getSettings(env)
-  let allotment = null
-  if (settings.published === '1') {
-    allotment = await env.DB.prepare(`SELECT a.track, a.faculty_id, f.name AS faculty_name, f.email AS faculty_email
-        FROM allotment a LEFT JOIN faculty f ON f.id = a.faculty_id WHERE a.roll = ?`).bind(sess.sub).first()
-  }
-  return { student: s, cp: publicCp(cp), allotment }
+  const [st, cps, set, al] = await env.DB.batch([
+    env.DB.prepare(`SELECT roll, name, email, division, phone, track, cpi, cpi_official,
+      choice1, choice2, choice3, choices_at, updated_at FROM students WHERE roll = ?`).bind(sess.sub),
+    env.DB.prepare('SELECT * FROM cp_submissions WHERE roll = ?').bind(sess.sub),
+    env.DB.prepare("SELECT value FROM settings WHERE key = 'published'"),
+    env.DB.prepare(`SELECT a.track, a.faculty_id, f.name AS faculty_name, f.email AS faculty_email
+        FROM allotment a LEFT JOIN faculty f ON f.id = a.faculty_id WHERE a.roll = ?`).bind(sess.sub),
+  ])
+  const published = set.results[0]?.value === '1'
+  return { student: st.results[0], cp: publicCp(cps.results[0]), allotment: published ? (al.results[0] || null) : null }
 }
 
 async function saveChoices(request, env, sess) {
@@ -226,8 +237,9 @@ async function saveChoices(request, env, sess) {
   const body = await readJson(request)
   const track = body.track === 'CP' ? 'CP' : body.track === 'MP' ? 'MP' : null
   if (!track) throw new HttpError(400, 'Select the project type (CP or MP).')
-  const cpi = Number(body.cpi)
-  if (!Number.isFinite(cpi) || cpi < 0 || cpi > 10) throw new HttpError(400, 'CPI must be a number between 0 and 10.')
+  const cpiRaw = typeof body.cpi === 'number' ? String(body.cpi) : typeof body.cpi === 'string' ? body.cpi.trim() : ''
+  const cpi = /^\d{1,2}(\.\d{1,2})?$/.test(cpiRaw) ? Number(cpiRaw) : NaN
+  if (!Number.isFinite(cpi) || cpi < 0 || cpi > 10) throw new HttpError(400, 'CPI must be a number between 0 and 10, with at most two decimals.')
   const phone = str(body.phone, 20)
   if (!/^[0-9+\-\s]{10,20}$/.test(phone)) throw new HttpError(400, 'Enter a valid mobile number.')
   const choices = [body.choice1, body.choice2, body.choice3].map(c => str(c, 80))
@@ -236,11 +248,12 @@ async function saveChoices(request, env, sess) {
   const active = new Set((await activeFaculty(env)).map(f => f.id))
   if (choices.some(c => !active.has(c))) throw new HttpError(400, 'One of the selected faculty members is not available.')
 
-  if (track === 'CP') {
-    const cp = await env.DB.prepare('SELECT status FROM cp_submissions WHERE roll = ?').bind(sess.sub).first()
-    if (!cp && passed(settings.cp_deadline)) {
-      throw new HttpError(403, 'The last date for CP confirmation has passed and no confirmation was uploaded. Choose MP.')
-    }
+  const cp = await env.DB.prepare('SELECT status FROM cp_submissions WHERE roll = ?').bind(sess.sub).first()
+  if (track === 'CP' && !cp && passed(settings.cp_deadline)) {
+    throw new HttpError(403, 'The last date for CP confirmation has passed and no confirmation was uploaded. Choose MP.')
+  }
+  if (track === 'MP' && cp && cp.status === 'verified') {
+    throw new HttpError(403, 'Your CP confirmation is verified. To change to MP, ask the project coordinator first.')
   }
 
   const prev = await env.DB.prepare('SELECT choice1, choice2, choice3, choices_at FROM students WHERE roll = ?').bind(sess.sub).first()
@@ -267,6 +280,7 @@ async function saveCp(request, env, sess) {
   const resubmitAllowed = existing && existing.status === 'returned' && !passed(settings.choices_deadline)
   if (late && !resubmitAllowed) throw new HttpError(403, 'The last date for CP confirmation has passed.')
   if (existing && existing.status === 'verified') throw new HttpError(403, 'Your CP confirmation is already verified. Contact the coordinator to change it.')
+  if (settings.published === '1') throw new HttpError(403, 'The allotment has been published. CP details are closed.')
 
   let form
   try { form = await request.formData() } catch { throw new HttpError(400, 'Invalid form data.') }
@@ -283,18 +297,22 @@ async function saveCp(request, env, sess) {
     throw new HttpError(400, 'Select the type of confirmation document.')
   }
 
-  let fileKey = existing?.file_key || null
+  const oldKey = existing?.file_key || null
+  let fileKey = oldKey
   let fileName = existing?.file_name || null
   let fileSize = existing?.file_size || null
+  let uploads = existing?.uploads || 0
+  let newKey = null
   const file = form.get('file')
   if (file && typeof file === 'object' && file.size > 0) {
     if (file.size > MAX_PDF_BYTES) throw new HttpError(400, 'The PDF must be 5 MB or smaller.')
+    if (uploads >= MAX_UPLOADS) throw new HttpError(429, 'Upload limit reached. Contact the project coordinator.')
     const buf = await file.arrayBuffer()
     const head = new TextDecoder().decode(new Uint8Array(buf.slice(0, 5)))
     if (head !== '%PDF-') throw new HttpError(400, 'Upload a PDF file (save the e-mail or letter as PDF).')
-    const newKey = `cp/${sess.sub}/${Date.now()}.pdf`
+    newKey = `cp/${sess.sub}/${Date.now()}-${crypto.randomUUID().slice(0, 8)}.pdf`
     await env.FILES.put(newKey, buf, { metadata: { roll: sess.sub, name: str(file.name, 120) } })
-    if (fileKey) await env.FILES.delete(fileKey)
+    uploads++
     fileKey = newKey
     fileName = str(file.name, 120) || 'confirmation.pdf'
     fileSize = file.size
@@ -302,13 +320,21 @@ async function saveCp(request, env, sess) {
   if (!fileKey) throw new HttpError(400, 'Attach the offer letter or confirmation e-mail as a PDF.')
 
   const cols = Object.keys(CP_FIELDS)
-  await env.DB.prepare(`INSERT INTO cp_submissions (roll, ${cols.join(', ')}, file_key, file_name, file_size, submitted_at, status, remark, reviewed_at)
-      VALUES (?, ${cols.map(() => '?').join(', ')}, ?, ?, ?, ?, 'submitted', NULL, NULL)
-      ON CONFLICT(roll) DO UPDATE SET ${cols.map(c => `${c} = excluded.${c}`).join(', ')},
-        file_key = excluded.file_key, file_name = excluded.file_name, file_size = excluded.file_size,
-        submitted_at = excluded.submitted_at, status = 'submitted', reviewed_at = NULL`)
-    .bind(sess.sub, ...cols.map(c => data[c] || null), fileKey, fileName, fileSize, nowIso()).run()
-  await env.DB.prepare("UPDATE students SET track = 'CP', updated_at = ? WHERE roll = ?").bind(nowIso(), sess.sub).run()
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO cp_submissions (roll, ${cols.join(', ')}, file_key, file_name, file_size, uploads, submitted_at, status, remark, reviewed_at, noc_issued)
+          VALUES (?, ${cols.map(() => '?').join(', ')}, ?, ?, ?, ?, ?, 'submitted', NULL, NULL, 0)
+          ON CONFLICT(roll) DO UPDATE SET ${cols.map(c => `${c} = excluded.${c}`).join(', ')},
+            file_key = excluded.file_key, file_name = excluded.file_name, file_size = excluded.file_size, uploads = excluded.uploads,
+            submitted_at = excluded.submitted_at, status = 'submitted', remark = NULL, reviewed_at = NULL, noc_issued = 0`)
+        .bind(sess.sub, ...cols.map(c => data[c] || null), fileKey, fileName, fileSize, uploads, nowIso()),
+      env.DB.prepare("UPDATE students SET track = 'CP', updated_at = ? WHERE roll = ?").bind(nowIso(), sess.sub),
+    ])
+  } catch (err) {
+    if (newKey) await env.FILES.delete(newKey).catch(() => {})
+    throw err
+  }
+  if (newKey && oldKey && oldKey !== newKey) await env.FILES.delete(oldKey).catch(() => {})
   await audit(env, sess.sub, 'cp-submit', { company: data.company })
   return { ok: true }
 }
@@ -324,6 +350,8 @@ async function sendFile(env, roll, cors) {
     headers: {
       'Content-Type': 'application/pdf',
       'Content-Disposition': `inline; filename="${safe}"`,
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': 'sandbox',
       'Cache-Control': 'no-store',
       ...cors,
     },
@@ -335,6 +363,7 @@ async function allotmentList(env) {
   if (settings.published !== '1') throw new HttpError(403, 'The allotment is not published yet.')
   const { results } = await env.DB.prepare(`SELECT a.roll, s.name, a.track, f.name AS faculty_name
       FROM allotment a JOIN students s ON s.roll = a.roll LEFT JOIN faculty f ON f.id = a.faculty_id
+      WHERE COALESCE(s.is_test, 0) = 0
       ORDER BY f.sort, f.name, a.track, a.roll`).all()
   return { rows: results }
 }
@@ -364,14 +393,21 @@ const SETTING_KEYS = ['cp_deadline', 'choices_deadline', 'allotment_target', 'no
 
 async function adminSettings(request, env) {
   const body = await readJson(request)
+  const current = await getSettings(env)
+  const next = { ...current }
   for (const k of SETTING_KEYS) {
     if (body[k] === undefined) continue
     const v = str(body[k], 1000)
     if ((k === 'cp_deadline' || k === 'choices_deadline') && !Number.isFinite(Date.parse(v))) {
-      throw new HttpError(400, `Invalid date for ${k}.`)
+      throw new HttpError(400, `Invalid date for ${k.replace('_', ' ')}.`)
     }
-    await env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(k, v).run()
+    next[k] = v
   }
+  if (Date.parse(next.cp_deadline) > Date.parse(next.choices_deadline)) {
+    throw new HttpError(400, 'The CP last date must be on or before the last date for choices.')
+  }
+  await env.DB.batch(SETTING_KEYS.filter(k => body[k] !== undefined).map(k =>
+    env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(k, next[k])))
   await audit(env, 'admin', 'settings', body)
   return { ok: true }
 }
@@ -429,9 +465,10 @@ async function adminCpi(request, env) {
     if (v !== null && (!Number.isFinite(v) || v < 0 || v > 10)) throw new HttpError(400, `Invalid CPI for ${roll}`)
     stmts.push(env.DB.prepare('UPDATE students SET cpi_official = ? WHERE roll = ?').bind(v, roll))
   }
-  if (stmts.length) await env.DB.batch(stmts)
-  await audit(env, 'admin', 'cpi-official', `${stmts.length} rows`)
-  return { ok: true, count: stmts.length }
+  const results = stmts.length ? await env.DB.batch(stmts) : []
+  const unmatched = list.filter((_, i) => !results[i]?.meta?.changes).map(r => normRoll(r.roll))
+  await audit(env, 'admin', 'cpi-official', `${stmts.length - unmatched.length} rows`)
+  return { ok: true, count: stmts.length - unmatched.length, unmatched }
 }
 
 async function adminCpReview(request, env) {
@@ -484,12 +521,13 @@ async function adminRunAllotment(request, env) {
     const { results } = await env.DB.prepare('SELECT roll, faculty_id FROM allotment WHERE fixed = 1').all()
     for (const r of results) fixed[r.roll] = r.faculty_id
   }
+  if (!faculty.length) throw new HttpError(400, 'No active faculty. Tick at least one faculty member first.')
   const { rows, summary, warnings } = computeAllotment({ students, faculty, fixed })
   const at = nowIso()
   const stmts = [env.DB.prepare('DELETE FROM allotment')]
   for (const r of rows) {
     stmts.push(env.DB.prepare('INSERT INTO allotment (roll, faculty_id, track, basis, rank, fixed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(r.roll, r.faculty_id, r.track, r.basis, r.rank, fixed[r.roll] ? 1 : 0, at))
+      .bind(r.roll, r.faculty_id, r.track, r.basis, r.rank, r.fixed ? 1 : 0, at))
   }
   await env.DB.batch(stmts)
   await audit(env, 'admin', 'allot-run', { count: rows.length, keepFixed })
@@ -507,12 +545,12 @@ async function adminSetAllotment(request, env) {
     await audit(env, 'admin', 'allot-unfix', roll)
     return { ok: true }
   }
-  const f = await env.DB.prepare('SELECT id FROM faculty WHERE id = ?').bind(fid).first()
-  if (!f) throw new HttpError(400, 'Unknown faculty.')
+  const f = await env.DB.prepare('SELECT id FROM faculty WHERE id = ? AND active = 1').bind(fid).first()
+  if (!f) throw new HttpError(400, 'Unknown or inactive faculty member.')
   const [s] = (await effectiveStudents(env)).filter(x => x.roll === roll)
   if (!s) throw new HttpError(404, 'Roll number not found.')
   await env.DB.prepare(`INSERT INTO allotment (roll, faculty_id, track, basis, rank, fixed, created_at) VALUES (?, ?, ?, 'Set by coordinator', NULL, 1, ?)
-      ON CONFLICT(roll) DO UPDATE SET faculty_id = excluded.faculty_id, track = excluded.track, basis = excluded.basis, fixed = 1`)
+      ON CONFLICT(roll) DO UPDATE SET faculty_id = excluded.faculty_id, track = excluded.track, basis = excluded.basis, rank = NULL, fixed = 1`)
     .bind(roll, fid, s.track, nowIso()).run()
   await audit(env, 'admin', 'allot-set', { roll, faculty: fid })
   return { ok: true }
@@ -522,8 +560,18 @@ async function adminPublish(request, env) {
   const body = await readJson(request)
   const value = body.published ? '1' : '0'
   if (value === '1') {
-    const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM allotment').first()
-    if (!n.n) throw new HttpError(400, 'Run the allotment first.')
+    const students = await effectiveStudents(env)
+    const { results } = await env.DB.prepare('SELECT a.roll, a.track, f.active FROM allotment a LEFT JOIN faculty f ON f.id = a.faculty_id').all()
+    const al = new Map(results.map(r => [r.roll, r]))
+    const missing = students.filter(s => !al.has(s.roll)).map(s => s.roll)
+    const wrongTrack = students.filter(s => al.has(s.roll) && al.get(s.roll).track !== s.track).map(s => s.roll)
+    const inactive = results.filter(r => al.has(r.roll) && !r.active).map(r => r.roll)
+    if (!results.length) throw new HttpError(400, 'Run the allotment first.')
+    if (missing.length || wrongTrack.length || inactive.length) {
+      throw new HttpError(409, 'The allotment is out of date. Run it again before publishing. ' +
+        [missing.length && `Not allotted: ${missing.join(', ')}.`, wrongTrack.length && `CP/MP changed: ${wrongTrack.join(', ')}.`,
+          inactive.length && `Inactive supervisor: ${inactive.join(', ')}.`].filter(Boolean).join(' '))
+    }
   }
   await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('published', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(value).run()
   await audit(env, 'admin', value === '1' ? 'publish' : 'unpublish', '')

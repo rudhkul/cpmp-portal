@@ -16,7 +16,10 @@
 
   async function start() {
     if (getToken('admin')) {
-      try { await reload(); return } catch { setToken('admin', null) }
+      try { await reload(); return } catch (e) {
+        if (e.status === 401 || e.status === 403) setToken('admin', null)
+        else { app.replaceChildren(h('div.card.login', h('h2', 'Could not load data'), h('p.sub', e.message), h('div.actions', h('button', { onclick: () => location.reload() }, 'Try again')))); return }
+      }
     }
     showLogin()
   }
@@ -60,6 +63,15 @@
     }, label)))
     const body = { overview, cp: cpTab, students: studentsTab, allot: allotTab, faculty: facultyTab, settings: settingsTab, log: logTab }[tab]()
     app.replaceChildren(nav, body)
+  }
+
+  // Disable a button while its request runs (prevents double submission).
+  function busy(fn) {
+    return async ev => {
+      const b = ev && ev.currentTarget
+      if (b) b.disabled = true
+      try { await fn(ev) } finally { if (b && b.isConnected) b.disabled = false }
+    }
   }
 
   function stat(n, l) { return h('div.stat', h('div.n', n), h('div.l', l)) }
@@ -165,9 +177,9 @@
       h('label', 'Remark'), remark,
       h('label', { style: 'display:flex;gap:8px;align-items:center;font-weight:400' }, noc, 'NOC issued (clause 6(iv); design task confirmed with the company under 6(xvii))'),
       h('div.actions',
-        h('button', { onclick: () => act('verified') }, 'Verify'),
-        h('button.danger', { onclick: () => act('returned') }, 'Return for correction'),
-        c.status !== 'submitted' ? h('button.ghost', { onclick: () => act('submitted') }, 'Back to awaiting') : null))
+        h('button', { onclick: busy(() => act('verified')) }, 'Verify'),
+        h('button.danger', { onclick: busy(() => act('returned')) }, 'Return for correction'),
+        c.status !== 'submitted' ? h('button.ghost', { onclick: busy(() => act('submitted')) }, 'Back to awaiting') : null))
   }
 
   // ── students ─────────────────────────────────────────────────────────
@@ -187,9 +199,9 @@
           cpiIn.addEventListener('change', async () => {
             try {
               await A('/api/admin/cpi', { method: 'POST', body: { rows: [{ roll: s.roll, cpi: cpiIn.value === '' ? null : cpiIn.value }] } })
-              s.cpi_official = cpiIn.value === '' ? null : Number(cpiIn.value)
               toast(`Official CPI saved for ${s.roll}.`)
-            } catch (e) { toast(e.message, true) }
+              await reload()
+            } catch (e) { toast(e.message, true); cpiIn.value = s.cpi_official ?? '' }
           })
           const mismatch = s.cpi_official !== null && s.cpi !== null && Math.abs(s.cpi_official - s.cpi) > 0.005
           return h('tr',
@@ -229,7 +241,13 @@
           h('div.actions', h('button', {
             onclick: async () => {
               const rows = bulkCpi.value.split(/\n/).map(l => l.split(/[,\t;]/).map(x => x.trim())).filter(r => r[0]).map(([roll, cpi]) => ({ roll, cpi }))
-              try { const r = await A('/api/admin/cpi', { method: 'POST', body: { rows } }); toast(`${r.count} CPI values saved.`); await reload() } catch (e) { toast(e.message, true) }
+              const clean = rows.filter(r => /^\d/.test(r.roll) && r.cpi !== undefined && r.cpi !== '')
+              try {
+                const r = await A('/api/admin/cpi', { method: 'POST', body: { rows: clean } })
+                toast(`${r.count} CPI values saved.`)
+                if (r.unmatched && r.unmatched.length) alert('These roll numbers were not found and were NOT saved:\n' + r.unmatched.join('\n'))
+                await reload()
+              } catch (e) { toast(e.message, true) }
             },
           }, 'Save CPI values'))),
         h('div.card',
@@ -256,7 +274,8 @@
     const F = facMap(); const AL = allotMap()
     const S = Object.fromEntries(D.students.map(s => [s.roll, s]))
     const published = D.settings.published === '1'
-    const pending = D.cp.filter(c => c.status === 'submitted').length
+    const testRolls = new Set(D.students.filter(s => s.is_test).map(s => s.roll))
+    const pending = D.cp.filter(c => c.status === 'submitted' && !testRolls.has(c.roll)).length
     const notChosen = D.students.filter(s => !s.choices_at && !s.is_test).length
     const active = D.faculty.filter(f => f.active)
 
@@ -285,7 +304,9 @@
           h('td.small', [...c.CP.map(r => `${r} ${(S[r] || {}).name || ''} (CP)`), ...c.MP.map(r => `${r} ${(S[r] || {}).name || ''}`)].join('; ')))
       }))))
 
-    const facOptions = sel => [h('option', { value: '' }, '-'), ...active.map(f => h('option', { value: f.id, selected: sel === f.id }, f.name))]
+    const facOptions = sel => [
+      ...(active.some(f => f.id === sel) ? [] : [h('option', { value: sel || '', disabled: true, selected: true }, `${(F[sel] || {}).name || '-'} (inactive)`)]),
+      ...active.map(f => h('option', { value: f.id, selected: sel === f.id }, f.name))]
     const studentRows = [...D.allotment].sort((a, b) => a.track.localeCompare(b.track) || (a.rank ?? 999) - (b.rank ?? 999)).map(a => {
       const s = S[a.roll] || {}
       const sel = h('select', { disabled: published }, facOptions(a.faculty_id))
@@ -323,7 +344,7 @@
         h('h2', 'Allotment ', published ? h('span.badge.ok', 'Published') : D.allotment.length ? h('span.badge.info', 'Draft') : h('span.badge', 'Not run')),
         h('p.sub', 'Merit order by CPI (official CPI if entered, else the student\'s entry); ties by earlier submission, then roll number. CP and MP are allotted separately, so that each faculty member gets an equal share of each. A student who finds all three choices full is placed with the faculty member who has the fewest students.'),
         h('div.actions',
-          h('button', { onclick: run, disabled: published }, D.allotment.length ? 'Run again' : 'Run allotment'),
+          h('button', { onclick: busy(run), disabled: published }, D.allotment.length ? 'Run again' : 'Run allotment'),
           published ? h('button.danger', { onclick: () => publish(false) }, 'Unpublish') : h('button', { onclick: () => publish(true), disabled: !D.allotment.length }, 'Publish to students'),
           h('button.ghost', { onclick: exportFacultyWise, disabled: !D.allotment.length }, 'Download faculty-wise list (CSV)'))),
       D.allotment.length ? h('div',
@@ -337,7 +358,7 @@
   // ── faculty ──────────────────────────────────────────────────────────
   function facultyTab() {
     const save = async f => {
-      try { await A('/api/admin/faculty', { method: 'POST', body: f }); toast('Saved.'); await reload() } catch (e) { toast(e.message, true) }
+      try { await A('/api/admin/faculty', { method: 'POST', body: f }); toast('Saved.'); await reload(); return true } catch (e) { toast(e.message, true); return false }
     }
     const id = h('input', { placeholder: 'e-mail id before @, e.g. firstname.lastname' })
     const name = h('input', { placeholder: 'Dr. Full Name' })
@@ -349,12 +370,18 @@
         h('div.tablewrap', h('table',
           h('thead', h('tr', h('th', 'Active'), h('th', 'Name'), h('th', 'E-mail'))),
           h('tbody', D.faculty.map(f => h('tr',
-            h('td', h('input', { type: 'checkbox', checked: !!f.active, onchange: e => save({ ...f, active: e.target.checked }) })),
+            h('td', h('input', { type: 'checkbox', checked: !!f.active, onchange: e => save({ ...f, active: e.target.checked }).then(ok => { if (!ok) e.target.checked = !!f.active }) })),
             h('td', f.name), h('td', f.email || ''))))))),
       h('div.card',
         h('h2', 'Add a faculty member'),
         h('div.row', h('div', h('label', 'Id'), id), h('div', h('label', 'Name'), name), h('div', h('label', 'E-mail'), email)),
-        h('div.actions', h('button', { onclick: () => save({ id: id.value, name: name.value, email: email.value, active: true, sort: D.faculty.length }) }, 'Add'))))
+        h('div.actions', h('button', {
+          onclick: () => {
+            const ex = D.faculty.find(f => f.id === id.value.trim().toLowerCase())
+            if (ex && !confirm(`Id "${ex.id}" already belongs to ${ex.name}. Overwrite?`)) return
+            save({ id: id.value, name: name.value, email: email.value, active: true, sort: ex ? ex.sort : D.faculty.length })
+          },
+        }, 'Add'))))
   }
 
   // ── settings ─────────────────────────────────────────────────────────

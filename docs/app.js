@@ -1,23 +1,35 @@
 /* Student page */
 (function () {
-  const { api, h, toast, fmtDate, fmtDateTime, getToken, setToken, renderTimeline, openPdf } = window.CPMP
+  const { api, h, toast, fmtDateTime, getToken, setToken, renderTimeline, openPdf, setServerTime, now } = window.CPMP
   const app = document.getElementById('app')
   const who = document.getElementById('who')
   let pub = null   // { settings, faculty, now }
   let state = null // { student, cp, allotment }
 
-  const past = iso => { const t = Date.parse(iso || ''); return Number.isFinite(t) && Date.now() > t }
+  const past = iso => { const t = Date.parse(iso || ''); return Number.isFinite(t) && now() > t }
+  let draft = null // unsaved Step 2 entries, kept when the page is redrawn
   const facName = id => (pub.faculty.find(f => f.id === id) || {}).name || id || ''
 
   async function start() {
+    // Load the public data and (if logged in) the student's own data in parallel.
+    const mine = getToken('student') ? api('/api/me').catch(e => e) : null
     try {
       pub = await api('/api/public')
+      setServerTime(pub.now)
     } catch (e) {
-      app.replaceChildren(h('div.card.login', h('h2', 'Portal unavailable'), h('p.sub', e.message)))
+      app.replaceChildren(h('div.card.login', h('h2', 'Portal unavailable'), h('p.sub', e.message),
+        h('div.actions', h('button', { onclick: () => location.reload() }, 'Try again'))))
       return
     }
-    if (getToken('student')) {
-      try { await loadMe(); return } catch { setToken('student', null) }
+    if (mine) {
+      const r = await mine
+      if (!(r instanceof Error)) { state = r; renderDashboard(); return }
+      if (r.status === 401 || r.status === 403) setToken('student', null)
+      else {
+        app.replaceChildren(h('div.card.login', h('h2', 'Could not load your data'), h('p.sub', r.message),
+          h('div.actions', h('button', { onclick: () => location.reload() }, 'Try again'))))
+        return
+      }
     }
     showLogin()
   }
@@ -29,6 +41,7 @@
 
   function logout() {
     setToken('student', null)
+    state = null; chosenTrack = null; draft = null
     who.replaceChildren()
     showLogin()
   }
@@ -162,7 +175,7 @@
     const opt = (val, title, text, disabled) => h('label',
       h('input', {
         type: 'radio', name: 'track', value: val, checked: chosenTrack === val, disabled: locked || disabled,
-        onchange: () => { chosenTrack = val; renderDashboard() },
+        onchange: () => { chosenTrack = val; saveDraft(); renderDashboard() },
       }),
       h('div', h('strong', title), h('span', text)))
     return h('div.card',
@@ -189,7 +202,7 @@
     if (chosenTrack !== 'CP' && !cp) return card
     const verified = cp && cp.status === 'verified'
     const late = past(pub.settings.cp_deadline)
-    const canEdit = !verified && (!late || (cp && cp.status === 'returned' && !past(pub.settings.choices_deadline)))
+    const canEdit = !verified && !pub.settings.published && (!late || (cp && cp.status === 'returned' && !past(pub.settings.choices_deadline)))
     const v = k => (cp && cp[k]) || ''
     const field = (k, label, attrs = {}, req = true) => [
       h('label', { for: 'cp_' + k }, label, req ? null : h('span.opt', ' (optional)')),
@@ -249,17 +262,21 @@
   function choicesCard() {
     const s = state.student
     const locked = pub.settings.published || past(pub.settings.choices_deadline)
-    const cpi = h('input', { type: 'number', step: '0.01', min: '0', max: '10', value: s.cpi ?? '', required: true, disabled: locked, inputmode: 'decimal' })
-    const phone = h('input', { type: 'tel', value: s.phone || '', required: true, disabled: locked, placeholder: '10-digit mobile' })
-    const sels = [1, 2, 3].map(i => h('select', { required: true, disabled: locked, 'aria-label': `Choice ${i}` },
+    const d = draft || { cpi: s.cpi ?? '', phone: s.phone || '', choices: [s.choice1, s.choice2, s.choice3] }
+    const activeIds = new Set(pub.faculty.map(f => f.id))
+    const gone = [s.choice1, s.choice2, s.choice3].map((c, i) => c && !activeIds.has(c) ? i + 1 : null).filter(Boolean)
+    const cpi = h('input#cpi', { type: 'number', step: '0.01', min: '0', max: '10', value: d.cpi, required: true, disabled: locked, inputmode: 'decimal' })
+    const phone = h('input#phone', { type: 'tel', value: d.phone, required: true, disabled: locked, placeholder: '10-digit mobile' })
+    const sels = [1, 2, 3].map(i => h('select', { required: true, disabled: locked, 'aria-label': `Choice ${i}`, 'data-choice': i },
       h('option', { value: '' }, 'Select faculty'),
-      pub.faculty.map(f => h('option', { value: f.id, selected: s['choice' + i] === f.id }, f.name))))
+      pub.faculty.map(f => h('option', { value: f.id, selected: d.choices[i - 1] === f.id }, f.name))))
     const sync = () => {
       const picked = sels.map(x => x.value)
       sels.forEach((x, i) => [...x.options].forEach(o => { o.disabled = !!o.value && picked.includes(o.value) && picked[i] !== o.value }))
     }
     sels.forEach(x => x.addEventListener('change', sync)); sync()
     const btn = h('button', { type: 'submit', disabled: locked }, s.choices_at ? 'Update my choices' : 'Submit my choices')
+    ;[cpi, phone, ...sels].forEach(x => x.addEventListener('input', saveDraft))
 
     const form = h('form', {
       onsubmit: async ev => {
@@ -273,6 +290,7 @@
             body: { track: chosenTrack, cpi: cpi.value, phone: phone.value, choice1: sels[0].value, choice2: sels[1].value, choice3: sels[2].value },
           })
           toast('Choices saved.')
+          draft = null
           await loadMe()
         } catch (e) { toast(e.message, true); btn.disabled = false }
       },
@@ -292,7 +310,18 @@
       h('h2', 'CPI and supervisor choices'),
       h('p.sub', `Last date: ${fmtDateTime(pub.settings.choices_deadline)}. You can change your entries until then.`),
       locked ? h('div.note.warn', pub.settings.published ? 'The allotment is published. Choices are closed.' : 'The last date has passed. Choices are closed.') : null,
+      gone.length && !locked ? h('div.note.bad', `Your choice ${gone.join(' and ')} is no longer available. Select another faculty member and submit again.`) : null,
       form)
+  }
+
+  function saveDraft() {
+    const cpi = document.getElementById('cpi')
+    if (!cpi) return
+    draft = {
+      cpi: cpi.value,
+      phone: document.getElementById('phone').value,
+      choices: [1, 2, 3].map(i => document.querySelector(`select[data-choice="${i}"]`).value),
+    }
   }
 
   function changePassword() {
@@ -305,12 +334,14 @@
         onsubmit: async ev => {
           ev.preventDefault()
           if (pw.value !== pw2.value) return toast('The two passwords do not match.', true)
+          const b = ev.submitter || ev.currentTarget.querySelector('button[type=submit]')
+          if (b) b.disabled = true
           try {
             const t = await api('/api/me/password', { method: 'POST', body: { oldPassword: oldPw.value, newPassword: pw.value } })
             setToken('student', t.token, t.exp)
             toast('Password changed.')
             renderDashboard()
-          } catch (e) { toast(e.message, true) }
+          } catch (e) { toast(e.message, true); if (b) b.disabled = false }
         },
       },
       h('label', 'Current password'), oldPw,

@@ -27,7 +27,8 @@
 
   async function api(path, { method = 'GET', body, form, role = 'student', raw = false } = {}) {
     const headers = {}
-    const token = getToken(role) || (memory[role] && memory[role].token)
+    const mem = memory[role]
+    const token = getToken(role) || (mem && mem.exp > Date.now() ? mem.token : null)
     if (token) headers.Authorization = 'Bearer ' + token
     let payload
     if (form) payload = form
@@ -102,8 +103,9 @@
 
   function csvDownload(filename, rows) {
     const esc = v => {
-      const s = v === null || v === undefined ? '' : String(v)
-      return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
+      let s = v === null || v === undefined ? '' : String(v)
+      if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s   // stop Excel treating text as a formula
+      return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
     }
     const text = '﻿' + rows.map(r => r.map(esc).join(',')).join('\r\n')
     const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }))
@@ -114,15 +116,26 @@
 
   async function openPdf(path, role) {
     const win = window.open('', '_blank')
+    if (win) win.opener = null
     try {
       const res = await api(path, { role, raw: true })
       const url = URL.createObjectURL(await res.blob())
-      if (win) win.location = url; else window.location = url
+      if (win) win.location = url
+      else {
+        const a = h('a', { href: url, download: 'confirmation.pdf' })
+        document.body.append(a); a.click(); a.remove()
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60000)
     } catch (e) {
       if (win) win.close()
       toast(e.message, true)
     }
   }
+
+  // Server clock offset, so that deadline locks do not depend on the device clock.
+  let offset = 0
+  function setServerTime(iso) { const t = Date.parse(iso || ''); if (Number.isFinite(t)) offset = t - Date.now() }
+  function now() { return Date.now() + offset }
 
   // Schedule from clause 18 of the CP/MP Policy v2.0, with the portal dates from settings.
   function timeline(settings) {
@@ -150,17 +163,17 @@
 
   function renderTimeline(settings) {
     const items = timeline(settings)
-    const now = Date.now()
+    const tNow = now()
     let currentMarked = false
     return h('ul.timeline', items.map(it => {
       const end = Date.parse(it.end && it.end.length === 10 ? it.end + 'T23:59:59+05:30' : it.end)
       let cls = ''
-      if (Number.isFinite(end) && end < now) cls = 'done'
+      if (Number.isFinite(end) && end < tNow) cls = 'done'
       else if (!currentMarked) { cls = 'now'; currentMarked = true }
       if (it.portal) cls += ' portal'
       return h('li', { class: cls.trim() }, h('span.when', it.when), h('span.what', it.what))
     }))
   }
 
-  window.CPMP = { api, h, toast, fmtDate, fmtDateTime, csvDownload, openPdf, getToken, setToken, renderTimeline, API }
+  window.CPMP = { api, h, toast, fmtDate, fmtDateTime, csvDownload, openPdf, getToken, setToken, renderTimeline, setServerTime, now, API }
 })()

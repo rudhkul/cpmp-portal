@@ -344,7 +344,8 @@ async function allotmentList(env) {
 async function adminData(env) {
   const [students, cps, faculty, allot, settings] = await Promise.all([
     env.DB.prepare(`SELECT roll, name, email, division, phone, track, cpi, cpi_official, choice1, choice2, choice3,
-        choices_at, updated_at, last_login, pw_set_at, (pw_hash IS NOT NULL) AS has_password FROM students ORDER BY roll`).all(),
+        choices_at, updated_at, last_login, pw_set_at, (pw_hash IS NOT NULL) AS has_password, COALESCE(is_test, 0) AS is_test
+        FROM students ORDER BY roll`).all(),
     env.DB.prepare('SELECT * FROM cp_submissions').all(),
     env.DB.prepare('SELECT * FROM faculty ORDER BY sort, name').all(),
     env.DB.prepare('SELECT * FROM allotment').all(),
@@ -459,7 +460,8 @@ async function adminFaculty(request, env) {
 
 async function effectiveStudents(env) {
   const { results: students } = await env.DB.prepare(`SELECT s.roll, s.track, s.cpi, s.cpi_official, s.choice1, s.choice2, s.choice3,
-      s.choices_at, c.status AS cp_status FROM students s LEFT JOIN cp_submissions c ON c.roll = s.roll`).all()
+      s.choices_at, c.status AS cp_status FROM students s LEFT JOIN cp_submissions c ON c.roll = s.roll
+      WHERE COALESCE(s.is_test, 0) = 0`).all()
   return students.map(s => ({
     roll: s.roll,
     track: s.track === 'CP' && s.cp_status === 'verified' ? 'CP' : 'MP',

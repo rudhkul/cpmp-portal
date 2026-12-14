@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS students (
   choice2      TEXT,
   choice3      TEXT,
   choices_at   TEXT,
-  updated_at   TEXT
+  updated_at   TEXT,
+  is_test      INTEGER DEFAULT 0  -- test accounts: never allotted or counted
 );
 
 CREATE TABLE IF NOT EXISTS cp_submissions (

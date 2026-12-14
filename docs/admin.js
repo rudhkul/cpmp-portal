@@ -66,8 +66,9 @@
 
   // ── overview ──────────────────────────────────────────────────────────
   function overview() {
-    const st = D.students
-    const cps = D.cp
+    const st = D.students.filter(s => !s.is_test)
+    const testRolls = new Set(D.students.filter(s => s.is_test).map(s => s.roll))
+    const cps = D.cp.filter(c => !testRolls.has(c.roll))
     const by = k => cps.filter(c => c.status === k).length
     const chosen = st.filter(s => s.choices_at)
     const eff = st.map(effTrack)
@@ -114,7 +115,7 @@
       'Choice 1', 'Choice 2', 'Choice 3', 'Choices saved', 'CP status', 'NOC issued', 'Company', 'Location', 'Project area', 'Design task',
       'Industry supervisor', 'Designation', 'Ind. sup. e-mail', 'Ind. sup. phone', 'Start', 'End', 'Stipend', 'Document', 'Document date',
       'CP remark', 'Supervisor', 'Allotment basis', 'Merit rank']]
-    for (const s of D.students) {
+    for (const s of D.students.filter(x => !x.is_test)) {
       const c = C[s.roll] || {}; const a = AL[s.roll] || {}
       rows.push([s.roll, s.name, s.division, s.email, s.phone, s.track, a.track || effTrack(s), s.cpi, s.cpi_official,
         (F[s.choice1] || {}).name, (F[s.choice2] || {}).name, (F[s.choice3] || {}).name, s.choices_at ? fmtDateTime(s.choices_at) : '',
@@ -192,7 +193,7 @@
           })
           const mismatch = s.cpi_official !== null && s.cpi !== null && Math.abs(s.cpi_official - s.cpi) > 0.005
           return h('tr',
-            h('td', s.roll), h('td', s.name), h('td', s.division || ''),
+            h('td', s.roll, s.is_test ? h('span.badge.warn', ' test') : null), h('td', s.name), h('td', s.division || ''),
             h('td', s.has_password ? h('span.badge.ok', 'yes') : h('span.badge', 'no')),
             h('td', s.track || ''),
             h('td', c ? h('span', { class: 'badge ' + ({ verified: 'ok', returned: 'bad', submitted: 'info' }[c.status]) }, c.status) : ''),
@@ -256,7 +257,7 @@
     const S = Object.fromEntries(D.students.map(s => [s.roll, s]))
     const published = D.settings.published === '1'
     const pending = D.cp.filter(c => c.status === 'submitted').length
-    const notChosen = D.students.filter(s => !s.choices_at).length
+    const notChosen = D.students.filter(s => !s.choices_at && !s.is_test).length
     const active = D.faculty.filter(f => f.active)
 
     const run = async () => {

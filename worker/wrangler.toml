@@ -10,11 +10,11 @@ ALLOWED_ORIGINS = "https://rudhkul.github.io,http://localhost:8000,http://127.0.
 [[d1_databases]]
 binding = "DB"
 database_name = "cpmp-portal"
-database_id = "REPLACE_WITH_D1_ID"
+database_id = "aae40838-aa36-4129-a684-fd68b732b9cc"
 
 [[kv_namespaces]]
 binding = "FILES"
-id = "REPLACE_WITH_KV_ID"
+id = "57964659e24c45f7852c9255b0b9d31d"
 
 # Secrets (set with `npx wrangler secret put NAME`, never committed):
 #   SESSION_SECRET  random, >= 32 characters

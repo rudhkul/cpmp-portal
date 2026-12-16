@@ -139,15 +139,63 @@
   }
 
   // ── CP confirmations ─────────────────────────────────────────────────
-  let cpFilter = 'submitted'
+  const pdfLink = (roll, label) => h('a', { href: '#', onclick: e => { e.preventDefault(); openPdf('/api/admin/cp/link?roll=' + encodeURIComponent(roll), 'admin') } }, label)
+
+  // All uploaded PDFs in one .zip (stored, not compressed: PDFs are already compressed).
+  const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0 } return t })()
+  const crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0 }
+  function zip(files) {
+    const enc = new TextEncoder(); const parts = []; const central = []; let off = 0
+    for (const f of files) {
+      const name = enc.encode(f.name); const crc = crc32(f.data); const n = f.data.length
+      const loc = new DataView(new ArrayBuffer(30))
+      loc.setUint32(0, 0x04034b50, true); loc.setUint16(4, 20, true); loc.setUint16(6, 0x0800, true)
+      loc.setUint32(14, crc, true); loc.setUint32(18, n, true); loc.setUint32(22, n, true); loc.setUint16(26, name.length, true)
+      const cen = new DataView(new ArrayBuffer(46))
+      cen.setUint32(0, 0x02014b50, true); cen.setUint16(4, 20, true); cen.setUint16(6, 20, true); cen.setUint16(8, 0x0800, true)
+      cen.setUint32(16, crc, true); cen.setUint32(20, n, true); cen.setUint32(24, n, true); cen.setUint16(28, name.length, true); cen.setUint32(42, off, true)
+      parts.push(loc, name, f.data); central.push(cen, name); off += 30 + name.length + n
+    }
+    const size = central.reduce((s, x) => s + x.byteLength, 0)
+    const end = new DataView(new ArrayBuffer(22))
+    end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true)
+    end.setUint32(12, size, true); end.setUint32(16, off, true)
+    return new Blob([...parts, ...central, end], { type: 'application/zip' })
+  }
+  async function downloadAllPdfs(btn) {
+    const S = Object.fromEntries(D.students.map(s => [s.roll, s]))
+    const list = D.cp.filter(c => c.has_file && !(S[c.roll] || {}).is_test)
+    const files = []; const failed = []
+    for (const [i, c] of list.entries()) {
+      btn.textContent = `Downloading ${i + 1} of ${list.length}...`
+      try {
+        const res = await api('/api/admin/cp/file?roll=' + encodeURIComponent(c.roll), { role: 'admin', raw: true })
+        const who = ((S[c.roll] || {}).name || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '')
+        const orig = (c.file_name || 'confirmation.pdf').replace(/\.pdf$/i, '').replace(/[^A-Za-z0-9._-]+/g, '_')
+        files.push({ name: `${c.status}/${c.roll}_${who}_${orig}.pdf`, data: new Uint8Array(await res.arrayBuffer()) })
+      } catch { failed.push(c.roll) }
+    }
+    const url = URL.createObjectURL(zip(files))
+    const a = h('a', { href: url, download: `CP_confirmations_${new Date().toISOString().slice(0, 10)}.zip` })
+    document.body.append(a); a.click(); a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 60000)
+    btn.textContent = 'Download all PDFs (.zip)'
+    if (failed.length) toast('Could not download: ' + failed.join(', '), true)
+    else toast(`${files.length} PDFs saved in one .zip (folders by status).`)
+  }
+
+  let cpFilter = 'all'
   function cpTab() {
     const S = Object.fromEntries(D.students.map(s => [s.roll, s]))
-    const list = D.cp.filter(c => cpFilter === 'all' || c.status === cpFilter).sort((a, b) => (a.submitted_at < b.submitted_at ? -1 : 1))
+    const order = { submitted: 0, returned: 1, verified: 2 }
+    const list = D.cp.filter(c => cpFilter === 'all' || c.status === cpFilter)
+      .sort((a, b) => (order[a.status] - order[b.status]) || (a.submitted_at < b.submitted_at ? -1 : 1))
+    const zipBtn = h('button.ghost', { onclick: busy(ev => downloadAllPdfs(ev.currentTarget)) }, 'Download all PDFs (.zip)')
     const sel = h('select', { style: 'max-width:240px', onchange: e => { cpFilter = e.target.value; render() } },
       [['submitted', 'Awaiting verification'], ['verified', 'Verified'], ['returned', 'Returned'], ['all', 'All']]
         .map(([v, l]) => h('option', { value: v, selected: cpFilter === v }, `${l} (${v === 'all' ? D.cp.length : D.cp.filter(c => c.status === v).length})`)))
     return h('div',
-      h('div.toolbar', sel, h('span.small.muted', 'Check the PDF, the company details and the design task, then verify or return with a remark.')),
+      h('div.toolbar', sel, zipBtn, h('span.small.muted', 'Awaiting first, then returned, then verified. Check the PDF, the company details and the design task, then verify or return with a remark.')),
       list.length ? list.map(c => cpItem(c, S[c.roll] || {})) : h('p.muted', 'Nothing here.'))
   }
 
@@ -172,7 +220,7 @@
         h('dt', 'Contact'), h('dd', [c.ind_sup_email, c.ind_sup_phone].filter(Boolean).join(' · ')),
         h('dt', 'Period'), h('dd', `${fmtDate(c.start_date)}${c.end_date ? ' to ' + fmtDate(c.end_date) : ''}${c.stipend ? ' · stipend ' + c.stipend : ''}`),
         h('dt', 'Document'), h('dd', `${c.evidence_type || ''} dated ${fmtDate(c.confirmed_on)} · `,
-          h('a', { href: '#', onclick: e => { e.preventDefault(); openPdf('/api/admin/cp/file?roll=' + encodeURIComponent(c.roll), 'admin') } }, 'open PDF')),
+          pdfLink(c.roll, 'Open PDF: ' + (c.file_name || 'confirmation.pdf'))),
         h('dt', 'Student'), h('dd', `${s.email || ''}${s.phone ? ' · ' + s.phone : ''} · CPI ${s.cpi ?? '-'}`)),
       h('label', 'Remark'), remark,
       h('label', { style: 'display:flex;gap:8px;align-items:center;font-weight:400' }, noc, 'NOC issued (clause 6(iv); design task confirmed with the company under 6(xvii))'),
@@ -208,7 +256,8 @@
             h('td', s.roll, s.is_test ? h('span.badge.warn', ' test') : null), h('td', s.name), h('td', s.division || ''),
             h('td', s.has_password ? h('span.badge.ok', 'yes') : h('span.badge', 'no')),
             h('td', s.track || ''),
-            h('td', c ? h('span', { class: 'badge ' + ({ verified: 'ok', returned: 'bad', submitted: 'info' }[c.status]) }, c.status) : ''),
+            h('td', c ? h('span', { class: 'badge ' + ({ verified: 'ok', returned: 'bad', submitted: 'info' }[c.status]) }, c.status) : '',
+              c && c.has_file ? [' ', pdfLink(s.roll, 'PDF')] : null),
             h('td.num', s.cpi ?? '', mismatch ? h('span.badge.bad', { title: 'differs from official' }, '!') : null),
             h('td', cpiIn),
             h('td.small', [s.choice1, s.choice2, s.choice3].map(x => (F[x] || {}).name).filter(Boolean).join(' | ')),

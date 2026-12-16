@@ -243,7 +243,7 @@
       h('div', h('label', { for: 'cp_evidence_type' }, 'Type of document'), evSel),
       h('div', field('confirmed_on', 'Date of the letter / e-mail', { type: 'date' }))),
     h('label', 'PDF of the offer letter or confirmation e-mail (max 5 MB)', cp ? h('span.opt', ' (upload again only to replace)') : null), file,
-    cp && cp.has_file ? h('p.small', 'Uploaded: ', h('a', { href: '#', onclick: e => { e.preventDefault(); openPdf('/api/me/cp/file', 'student') } }, cp.file_name), ` (${Math.round((cp.file_size || 0) / 1024)} KB)`) : null,
+    cp && cp.has_file ? h('p.small', 'Uploaded: ', h('a', { href: '#', onclick: e => { e.preventDefault(); openPdf('/api/me/cp/link', 'student') } }, cp.file_name), ` (${Math.round((cp.file_size || 0) / 1024)} KB)`) : null,
     h('p.small.muted', 'For an e-mail, open it and use Print > Save as PDF so that the sender, date and text are visible.'),
     h('div.actions', btn, cp ? h('span.small.muted', `Last submitted ${fmtDateTime(cp.submitted_at)}`) : null))
 

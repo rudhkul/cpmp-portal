@@ -72,6 +72,25 @@ for (const roll of cpRolls) {
 const f = await call('/api/me/cp/file', { token: tokens[cpRolls[0]] })
 assert.equal(f.status, 200)
 assert.ok(new TextDecoder().decode(f.data).startsWith('%PDF'))
+// short-lived link: opens without a bearer token, only for that file, and is not a session
+{
+  const l = await call('/api/me/cp/link', { token: tokens[cpRolls[0]] })
+  assert.equal(l.status, 200)
+  const r = await fetch(B + l.data.url)
+  assert.equal(r.status, 200)
+  assert.equal(r.headers.get('content-type'), 'application/pdf')
+  assert.match(r.headers.get('content-disposition'), /^inline; filename="/)
+  assert.equal(r.headers.get('content-security-policy'), null)
+  assert.ok(new TextDecoder().decode(await r.arrayBuffer()).startsWith('%PDF'))
+  const t = new URL(B + l.data.url).searchParams.get('t')
+  assert.equal((await call('/api/me', { token: t })).status, 401)
+  assert.equal((await call('/api/admin/data', { token: t })).status, 401)
+  assert.equal((await fetch(B + '/api/file?t=' + encodeURIComponent(tokens[cpRolls[0]]))).status, 403)
+  assert.equal((await fetch(B + '/api/file?t=junk')).status, 403)
+  const la = await call('/api/admin/cp/link?roll=' + cpRolls[1], { token: adm })
+  assert.equal((await fetch(B + la.data.url)).status, 200)
+  assert.equal((await call('/api/me/cp/link', { token: tokens[rolls[60]] })).status, 404)
+}
 
 // choices validation
 const tk = tokens[rolls[60]]

@@ -134,7 +134,7 @@ function publicCp(cp) {
 async function session(request, env) {
   const auth = request.headers.get('Authorization') || ''
   const p = await verifyToken(auth.replace(/^Bearer\s+/i, ''), env)
-  if (!p) throw new HttpError(401, 'Please log in again.')
+  if (!p || p.role === 'file') throw new HttpError(401, 'Please log in again.')
   if (p.role === 'admin') {
     if (p.pv !== await adminFingerprint(env)) throw new HttpError(401, 'Please log in again.')
     return p
@@ -356,6 +356,38 @@ async function sendFile(env, roll, cors) {
       'Content-Security-Policy': 'sandbox',
       'Cache-Control': 'no-store',
       ...cors,
+    },
+  })
+}
+
+// A short-lived link that opens the PDF as a normal page (works in every browser, on phones too,
+// and survives a reload). The token names the stored file, so a replaced upload invalidates old links.
+const FILE_LINK_MS = 10 * 60 * 1000
+
+async function fileLink(env, roll) {
+  const cp = await env.DB.prepare('SELECT file_key FROM cp_submissions WHERE roll = ?').bind(roll).first()
+  if (!cp || !cp.file_key) throw new HttpError(404, 'No file uploaded.')
+  const t = await signToken({ sub: roll, role: 'file', k: cp.file_key, exp: Date.now() + FILE_LINK_MS }, env)
+  return { url: '/api/file?t=' + encodeURIComponent(t) }
+}
+
+async function sendFileByLink(env, t) {
+  const text = (status, msg) => new Response(msg, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } })
+  const p = await verifyToken(t, env)
+  if (!p || p.role !== 'file') return text(403, 'This PDF link has expired. Open the PDF again from the CP/MP portal.')
+  const cp = await env.DB.prepare('SELECT file_key, file_name FROM cp_submissions WHERE roll = ?').bind(p.sub).first()
+  if (!cp || cp.file_key !== p.k) return text(404, 'This file has been replaced or removed. Open it again from the CP/MP portal.')
+  const buf = await env.FILES.get(cp.file_key, 'arrayBuffer')
+  if (!buf) return text(404, 'File not found.')
+  const name = `${p.sub}_${(cp.file_name || 'confirmation.pdf').replace(/[^A-Za-z0-9._-]/g, '_')}`
+  return new Response(buf, {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `inline; filename="${name}"`,
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Cache-Control': 'private, no-store',
     },
   })
 }
@@ -609,6 +641,7 @@ async function route(request, env, cors) {
   }
   if (path === '/api/login' && m === 'POST') return login(request, env)
   if (path === '/api/setup' && m === 'POST') return setupPassword(request, env)
+  if (path === '/api/file' && m === 'GET') return sendFileByLink(env, url.searchParams.get('t') || '')
 
   const sess = await session(request, env)
 
@@ -620,6 +653,7 @@ async function route(request, env, cors) {
     if (path === '/api/me/choices' && m === 'POST') return saveChoices(request, env, sess)
     if (path === '/api/me/cp' && m === 'POST') return saveCp(request, env, sess)
     if (path === '/api/me/cp/file' && m === 'GET') return sendFile(env, sess.sub, cors)
+    if (path === '/api/me/cp/link' && m === 'GET') return fileLink(env, sess.sub)
     if (path === '/api/me/password' && m === 'POST') return changePassword(request, env, sess)
   }
 
@@ -633,6 +667,7 @@ async function route(request, env, cors) {
     if (path === '/api/admin/cpi' && m === 'POST') return adminCpi(request, env)
     if (path === '/api/admin/cp/review' && m === 'POST') return adminCpReview(request, env)
     if (path === '/api/admin/cp/file' && m === 'GET') return sendFile(env, normRoll(url.searchParams.get('roll')), cors)
+    if (path === '/api/admin/cp/link' && m === 'GET') return fileLink(env, normRoll(url.searchParams.get('roll')))
     if (path === '/api/admin/faculty' && m === 'POST') return adminFaculty(request, env)
     if (path === '/api/admin/allot/run' && m === 'POST') return adminRunAllotment(request, env)
     if (path === '/api/admin/allot/set' && m === 'POST') return adminSetAllotment(request, env)

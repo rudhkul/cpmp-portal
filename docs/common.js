@@ -114,18 +114,15 @@
     setTimeout(() => URL.revokeObjectURL(url), 2000)
   }
 
-  async function openPdf(path, role) {
-    const win = window.open('', '_blank')
-    if (win) win.opener = null
+  // Open an uploaded PDF. The server returns a short-lived link, which the browser opens as a
+  // normal page with its own PDF viewer (no blob: URLs, so it also works on phones and on reload).
+  async function openPdf(linkPath, role) {
+    const win = window.open('about:blank', '_blank')
     try {
-      const res = await api(path, { role, raw: true })
-      const url = URL.createObjectURL(await res.blob())
-      if (win) win.location = url
-      else {
-        const a = h('a', { href: url, download: 'confirmation.pdf' })
-        document.body.append(a); a.click(); a.remove()
-      }
-      setTimeout(() => URL.revokeObjectURL(url), 60000)
+      const r = await api(linkPath, { role })
+      const url = API + r.url
+      if (win && !win.closed) win.location.replace(url)
+      else window.location.assign(url)   // pop-up blocked: open in this tab (Back returns here)
     } catch (e) {
       if (win) win.close()
       toast(e.message, true)

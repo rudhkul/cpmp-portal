@@ -115,7 +115,7 @@
         h('li', 'Supervisors are allotted on merit (CPI up to Semester VI), in the order of your three choices. Each faculty member gets an equal number of CP students and an equal number of MP students, so your choices may be full.'),
         h('li', 'Enter your CPI exactly as on your grade card. It will be checked against the official record.'),
         h('li', 'For a CP, the company must agree to give you a defined design task. This is confirmed in writing before the NOC is issued.'),
-        h('li', 'No change between CP and MP after the last week of December. Change of project, supervisor or industry needs HoD permission and is allowed only up to 30 days from the start of Semester VIII.')))
+        h('li', 'No change between CP and MP after the allotment is published. Change of project, supervisor or industry needs HoD permission and is allowed only up to 30 days from the start of Semester VIII.')))
   }
 
   function renderDashboard() {

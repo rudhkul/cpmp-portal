@@ -80,8 +80,8 @@ CREATE TABLE IF NOT EXISTS audit (
 );
 
 INSERT OR IGNORE INTO settings (key, value) VALUES
-  ('cp_deadline',       '2026-12-20T23:59:59+05:30'),
-  ('choices_deadline',  '2026-12-21T23:59:59+05:30'),
-  ('allotment_target',  '23 December 2026'),
+  ('cp_deadline',       '2027-01-03T23:59:59+05:30'),
+  ('choices_deadline',  '2027-01-03T23:59:59+05:30'),
+  ('allotment_target',  'First week of January 2027'),
   ('published',         '0'),
   ('notice',            '');

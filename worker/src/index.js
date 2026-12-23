@@ -341,6 +341,61 @@ async function saveCp(request, env, sess) {
   return { ok: true }
 }
 
+// Coordinator adds (or replaces) a CP confirmation for a student, e.g. one received by e-mail.
+// Stored as verified; the student's type becomes CP. Only company and the PDF are required.
+async function adminAddCp(request, env) {
+  const settings = await getSettings(env)
+  if (settings.published === '1') throw new HttpError(409, 'Unpublish the allotment before changing CP details.')
+  let form
+  try { form = await request.formData() } catch { throw new HttpError(400, 'Invalid form data.') }
+  const roll = normRoll(form.get('roll'))
+  const st = await env.DB.prepare('SELECT roll FROM students WHERE roll = ?').bind(roll).first()
+  if (!st) throw new HttpError(404, 'Roll number not found.')
+  const data = {}
+  for (const [k, [max]] of Object.entries(CP_FIELDS)) data[k] = str(form.get(k), max)
+  if (!data.company) throw new HttpError(400, 'Company is required.')
+  for (const d of ['start_date', 'end_date', 'confirmed_on']) {
+    if (data[d] && !/^\d{4}-\d{2}-\d{2}$/.test(data[d])) throw new HttpError(400, `Invalid date: ${d.replace(/_/g, ' ')}.`)
+  }
+  const existing = await env.DB.prepare('SELECT file_key, file_name, file_size, uploads FROM cp_submissions WHERE roll = ?').bind(roll).first()
+  let fileKey = existing?.file_key || null
+  let fileName = existing?.file_name || null
+  let fileSize = existing?.file_size || null
+  let newKey = null
+  const file = form.get('file')
+  if (file && typeof file === 'object' && file.size > 0) {
+    if (file.size > MAX_PDF_BYTES) throw new HttpError(400, 'The PDF must be 5 MB or smaller.')
+    const buf = await file.arrayBuffer()
+    if (new TextDecoder().decode(new Uint8Array(buf.slice(0, 5))) !== '%PDF-') throw new HttpError(400, 'Upload a PDF file.')
+    newKey = `cp/${roll}/${Date.now()}-${crypto.randomUUID().slice(0, 8)}.pdf`
+    await env.FILES.put(newKey, buf, { metadata: { roll, name: str(file.name, 120), by: 'admin' } })
+    fileKey = newKey
+    fileName = str(file.name, 120) || 'confirmation.pdf'
+    fileSize = file.size
+  }
+  if (!fileKey) throw new HttpError(400, 'Attach the confirmation as a PDF.')
+  const cols = Object.keys(CP_FIELDS)
+  const at = nowIso()
+  const remark = str(form.get('remark'), 500) || 'Added by coordinator'
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO cp_submissions (roll, ${cols.join(', ')}, file_key, file_name, file_size, uploads, submitted_at, status, remark, reviewed_at, noc_issued)
+          VALUES (?, ${cols.map(() => '?').join(', ')}, ?, ?, ?, ?, ?, 'verified', ?, ?, 0)
+          ON CONFLICT(roll) DO UPDATE SET ${cols.map(c => `${c} = excluded.${c}`).join(', ')},
+            file_key = excluded.file_key, file_name = excluded.file_name, file_size = excluded.file_size,
+            submitted_at = excluded.submitted_at, status = 'verified', remark = excluded.remark, reviewed_at = excluded.reviewed_at`)
+        .bind(roll, ...cols.map(c => data[c] || null), fileKey, fileName, fileSize, existing?.uploads || 0, at, remark, at),
+      env.DB.prepare("UPDATE students SET track = 'CP', updated_at = ? WHERE roll = ?").bind(at, roll),
+    ])
+  } catch (err) {
+    if (newKey) await env.FILES.delete(newKey).catch(() => {})
+    throw err
+  }
+  if (newKey && existing?.file_key && existing.file_key !== newKey) await env.FILES.delete(existing.file_key).catch(() => {})
+  await audit(env, 'admin', 'cp-add', { roll, company: data.company })
+  return { ok: true }
+}
+
 async function sendFile(env, roll, cors) {
   const cp = await env.DB.prepare('SELECT file_key, file_name FROM cp_submissions WHERE roll = ?').bind(roll).first()
   if (!cp || !cp.file_key) throw new HttpError(404, 'No file uploaded.')
@@ -704,6 +759,7 @@ async function route(request, env, cors) {
     if (path === '/api/admin/students/delete' && m === 'POST') return adminDeleteStudent(request, env)
     if (path === '/api/admin/reset-password' && m === 'POST') return adminResetPassword(request, env)
     if (path === '/api/admin/cpi' && m === 'POST') return adminCpi(request, env)
+    if (path === '/api/admin/cp/add' && m === 'POST') return adminAddCp(request, env)
     if (path === '/api/admin/cp/review' && m === 'POST') return adminCpReview(request, env)
     if (path === '/api/admin/cp/file' && m === 'GET') return sendFile(env, normRoll(url.searchParams.get('roll')), cors)
     if (path === '/api/admin/cp/link' && m === 'GET') return fileLink(env, normRoll(url.searchParams.get('roll')))

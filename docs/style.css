@@ -183,3 +183,6 @@ td select { padding: 4px 6px; min-width: 190px; }
 
 footer { text-align: center; color: var(--muted); font-size: 12.5px; padding: 0 16px 28px; }
 .hidden { display: none !important; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 14px; }
+.grid2 label input, .grid2 label select { width: 100%; }
+details.card > summary { cursor: pointer; }

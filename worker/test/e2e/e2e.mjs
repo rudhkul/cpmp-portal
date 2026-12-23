@@ -235,4 +235,23 @@ assert.equal((await call('/api/login', { method: 'POST', body: { roll: rolls[5],
 // lockout after 8 wrong passwords
 for (let i = 0; i < 8; i++) await call('/api/login', { method: 'POST', body: { roll: rolls[7], password: 'nope-nope' } })
 assert.equal((await call('/api/login', { method: 'POST', body: { roll: rolls[7], password: 'pass-' + rolls[7] } })).status, 429)
+// coordinator adds a CP confirmation for an MP student (refused while published)
+{
+  const mk = () => { const fd = new FormData(); fd.append('roll', rolls[120]); fd.append('company', 'KHS Test'); fd.append('start_date', '2027-01-01'); fd.append('file', pdf, 'mail.pdf'); return fd }
+  assert.equal((await call('/api/admin/cp/add', { method: 'POST', token: adm, form: mk() })).status, 409)
+  await call('/api/admin/allot/publish', { method: 'POST', token: adm, body: { published: false } })
+  const noFile = new FormData(); noFile.append('roll', rolls[121]); noFile.append('company', 'X')
+  assert.equal((await call('/api/admin/cp/add', { method: 'POST', token: adm, form: noFile })).status, 400)
+  const r = await call('/api/admin/cp/add', { method: 'POST', token: adm, form: mk() })
+  assert.equal(r.status, 200, JSON.stringify(r.data))
+  const dd = (await call('/api/admin/data', { token: adm })).data
+  const c = dd.cp.find(x => x.roll === rolls[120])
+  assert.deepEqual([c.status, c.company, c.remark], ['verified', 'KHS Test', 'Added by coordinator'])
+  assert.equal(dd.students.find(x => x.roll === rolls[120]).track, 'CP')
+  assert.equal((await call('/api/admin/cp/file?roll=' + rolls[120], { token: adm })).status, 200)
+  // next run allots the student as CP
+  await call('/api/admin/allot/run', { method: 'POST', token: adm, body: {} })
+  const d9 = (await call('/api/admin/data', { token: adm })).data
+  assert.equal(d9.allotment.find(x => x.roll === rolls[120]).track, 'CP')
+}
 console.log('E2E OK')

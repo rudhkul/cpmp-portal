@@ -185,6 +185,34 @@
   }
 
   let cpFilter = 'all'
+  // Coordinator adds a CP confirmation received outside the portal (stored as verified; type becomes CP).
+  function addCpCard() {
+    const f = {}
+    const inp = (k, label, attrs = {}) => { f[k] = h('input', attrs); return h('label', label, f[k]) }
+    f.evidence_type = h('select', ['Confirmation e-mail', 'Offer letter', 'Other letter'].map(v => h('option', { value: v }, v)))
+    f.file = h('input', { type: 'file', accept: 'application/pdf' })
+    const save = async () => {
+      const roll = f.roll.value.trim().toUpperCase()
+      const s = D.students.find(x => x.roll === roll)
+      if (!s) { toast('Roll number not found.', true); return }
+      if (!f.company.value.trim()) { toast('Company is required.', true); return }
+      if (!f.file.files[0] && !D.cp.some(c => c.roll === roll)) { toast('Attach the PDF.', true); return }
+      if (!confirm(`Add a verified CP confirmation for ${roll} ${s.name} (${f.company.value.trim()})? The student becomes CP.`)) return
+      const fd = new FormData()
+      for (const [k, el] of Object.entries(f)) if (k !== 'file') fd.append(k, el.value.trim())
+      if (f.file.files[0]) fd.append('file', f.file.files[0])
+      try { await A('/api/admin/cp/add', { method: 'POST', form: fd }); toast(`${roll}: CP added and verified. Run the allotment again.`); await reload() } catch (e) { toast(e.message, true) }
+    }
+    return h('details.card', h('summary', h('b', 'Add a CP confirmation received by e-mail')),
+      h('p.sub', 'For a student who sent the offer letter or confirmation to you. It is saved as verified and the student is allotted as CP on the next run.'),
+      h('div.grid2', inp('roll', 'Roll no.', { placeholder: '23BME000' }), inp('company', 'Company'), inp('location', 'Location'),
+        inp('ind_sup_name', 'Industry contact'), inp('ind_sup_email', 'Contact e-mail'), inp('ind_sup_phone', 'Contact phone'),
+        inp('start_date', 'Start', { type: 'date' }), inp('end_date', 'End', { type: 'date' }), inp('confirmed_on', 'Document date', { type: 'date' }),
+        h('label', 'Document type', f.evidence_type), inp('project_area', 'Department / project area'), inp('remark', 'Remark', { placeholder: 'Added by coordinator' }),
+        h('label', 'PDF', f.file)),
+      h('div.actions', h('button', { onclick: busy(save) }, 'Add and verify')))
+  }
+
   function cpTab() {
     const S = Object.fromEntries(D.students.map(s => [s.roll, s]))
     const order = { submitted: 0, returned: 1, verified: 2 }
@@ -195,6 +223,7 @@
       [['submitted', 'Awaiting verification'], ['verified', 'Verified'], ['returned', 'Returned'], ['all', 'All']]
         .map(([v, l]) => h('option', { value: v, selected: cpFilter === v }, `${l} (${v === 'all' ? D.cp.length : D.cp.filter(c => c.status === v).length})`)))
     return h('div',
+      addCpCard(),
       h('div.toolbar', sel, zipBtn, h('span.small.muted', 'Awaiting first, then returned, then verified. Check the PDF, the company details and the design task, then verify or return with a remark.')),
       list.length ? list.map(c => cpItem(c, S[c.roll] || {})) : h('p.muted', 'Nothing here.'))
   }

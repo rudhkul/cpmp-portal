@@ -409,18 +409,32 @@
       h('thead', h('tr', ['Type', 'Rank', 'Roll no.', 'Name', 'CPI', 'Choices', 'Supervisor', 'Project', 'Basis'].map(t => h('th', t)))),
       h('tbody', list)))
 
+    // Same layout as the faculty-wise table: one line per group; faculty totals on the first line of each faculty.
     const exportFacultyWise = () => {
-      const rows = [['Supervisor', 'Supervisor e-mail', 'Type', 'Roll no.', 'Name', 'Student e-mail', 'Mobile', 'Company (CP)', 'Project title', 'Basis']]
       const C = cpMap()
-      for (const f of D.faculty) {
-        for (const t of ['CP', 'MP']) {
-          for (const r of counts[f.id][t]) {
-            const s = S[r] || {}
-            rows.push([f.name, f.email, t, r, s.name, s.email, s.phone, t === 'CP' ? (C[r] || {}).company : '', (AL[r] || {}).project, (AL[r] || {}).basis])
-          }
-        }
+      const rows = [[`Faculty-wise allotment, target ${target} groups per faculty member`], [],
+        ['Sr. no.', 'Faculty', 'In-house groups', 'CP', 'Total groups', 'Room', 'Group', 'Type', 'Project title / Company', 'Student 1', 'Student 2', 'Basis']]
+      let sr = 0
+      for (const f of D.faculty.filter(x => x.active || counts[x.id].CP.length + counts[x.id].MP.length)) {
+        const g = groupsOf(f.id)
+        const room = f.active ? Math.max(0, target - nGroups(f.id)) : 0
+        const lines = [
+          ...g.mp.map(x => ['MP', x.project || '(no title)', x.rolls, (AL[x.rolls[0]] || {}).basis]),
+          ...g.cp.map(r => ['CP', (C[r] || {}).company || '', [r], (AL[r] || {}).basis]),
+        ]
+        const head = [++sr, f.name, g.mp.length, g.cp.length, nGroups(f.id), room || '']
+        if (!lines.length) rows.push([...head, '', '', '', '', '', ''])
+        lines.forEach(([type, title, rolls, basis], k) =>
+          rows.push([...(k === 0 ? head : ['', '', '', '', '', '']), k + 1, type, title, stu(rolls[0]), rolls[1] ? stu(rolls[1]) : '', basis]))
       }
-      csvDownload(`Supervisor_allotment_${new Date().toISOString().slice(0, 10)}.csv`, rows)
+      const all = D.faculty.filter(x => x.active)
+      rows.push(['', 'Total', all.reduce((a, f) => a + groupsOf(f.id).mp.length, 0), all.reduce((a, f) => a + counts[f.id].CP.length, 0),
+        all.reduce((a, f) => a + nGroups(f.id), 0), all.reduce((a, f) => a + Math.max(0, target - nGroups(f.id)), 0)])
+      if (unplaced.length) {
+        rows.push([], [`MP students without a project (${unplaced.length})`], ['Sr. no.', 'Roll no.', 'Name', 'Choice 1', 'Choice 2', 'Choice 3'])
+        unplaced.forEach((s, k) => rows.push([k + 1, s.roll, s.name, ...[s.choice1, s.choice2, s.choice3].map(x => (F[x] || {}).name || '')]))
+      }
+      csvDownload(`Faculty_wise_allotment_${new Date().toISOString().slice(0, 10)}.csv`, rows)
     }
 
     return h('div',

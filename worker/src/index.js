@@ -4,7 +4,7 @@
 // Secrets:  SESSION_SECRET (random, >= 32 chars), ADMIN_PASSWORD, PEPPER (random).
 // Vars:     ALLOWED_ORIGINS (comma separated).
 
-import { computeAllotment, effectiveCpi } from './allot.js'
+import { computeGroupAllotment, effectiveCpi } from './allot.js'
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000
 const MAX_PDF_BYTES = 5 * 1024 * 1024
@@ -554,10 +554,11 @@ async function adminRunAllotment(request, env) {
   const kept = {}
   if (keepFixed) {
     const { results } = await env.DB.prepare('SELECT roll, faculty_id, basis, project FROM allotment WHERE fixed = 1').all()
-    for (const r of results) { fixed[r.roll] = r.faculty_id; kept[r.roll] = r }
+    for (const r of results) { fixed[r.roll] = { faculty_id: r.faculty_id, project: r.project }; kept[r.roll] = r }
   }
   if (!faculty.length) throw new HttpError(400, 'No active faculty. Tick at least one faculty member first.')
-  const { rows, summary, warnings } = computeAllotment({ students, faculty, fixed })
+  const target = Number.isInteger(body.target) && body.target > 0 ? body.target : null
+  const { rows, summary, warnings, unplaced, groups } = computeGroupAllotment({ students, faculty, fixed, target })
   const at = nowIso()
   const stmts = [env.DB.prepare('DELETE FROM allotment')]
   for (const r of rows) {
@@ -566,8 +567,8 @@ async function adminRunAllotment(request, env) {
       .bind(r.roll, r.faculty_id, r.track, k?.basis || r.basis, r.rank, r.fixed ? 1 : 0, at, k?.project || null))
   }
   await env.DB.batch(stmts)
-  await audit(env, 'admin', 'allot-run', { count: rows.length, keepFixed })
-  return { ok: true, count: rows.length, summary, warnings }
+  await audit(env, 'admin', 'allot-run', { count: rows.length, keepFixed, target: summary.target, unplaced: unplaced.length })
+  return { ok: true, count: rows.length, summary, warnings, unplaced, groups }
 }
 
 async function adminSetAllotment(request, env) {

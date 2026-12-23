@@ -149,44 +149,53 @@ assert.equal((await call('/api/admin/cp/file?roll=' + cpRolls[3], { token: adm }
 
 // allotment before publish not visible
 assert.equal((await call('/api/allotment', { token: tokens[rolls[1]] })).status, 403)
+
+// in-house MP projects: bad rows rejected; 100 MP students imported as 50 pairs (one group each)
+const mpRolls = rolls.filter(r => !cpRolls.slice(0, 36).includes(r))
+assert.equal(mpRolls.length, 109)
+assert.equal((await call('/api/admin/allot/import', { method: 'POST', token: adm, body: { rows: [{ roll: '99XXX999', faculty_id: fac[0] }] } })).status, 400)
+const ihRows = mpRolls.slice(0, 100).map((roll, i) => ({ roll, faculty_id: fac[Math.floor(i / 2) % 32], project: 'Project ' + Math.floor(i / 2) }))
+assert.equal((await call('/api/admin/allot/import', { method: 'POST', token: adm, body: { rows: ihRows } })).status, 200)
+
+// run: CP students fill every faculty member up to the same number of groups; free MP not placed
 const run = await call('/api/admin/allot/run', { method: 'POST', token: adm, body: {} })
 assert.equal(run.status, 200, JSON.stringify(run.data))
-console.log('summary', JSON.stringify({ CP: { ...run.data.summary.CP, load: undefined }, MP: { ...run.data.summary.MP, load: undefined } }), run.data.warnings)
-const d1 = (await call('/api/admin/data', { token: adm })).data
-assert.equal(d1.allotment.length, 145)
-for (const t of ['CP', 'MP']) {
-  const c = Object.fromEntries(fac.map(x => [x, 0]))
-  d1.allotment.filter(a => a.track === t).forEach(a => c[a.faculty_id]++)
-  const v = Object.values(c)
-  assert.ok(Math.max(...v) - Math.min(...v) <= 1, t + ' ' + v)
-  console.log(t, 'n=', v.reduce((a, b) => a + b), 'min', Math.min(...v), 'max', Math.max(...v))
+console.log('summary', JSON.stringify(run.data.summary), run.data.warnings)
+assert.equal(run.data.summary.target, 3)          // (50 groups + 36 CP + ceil(9/2)) / 32, rounded up
+assert.equal(run.data.unplaced.length, 9)
+const groupsOf = al => {
+  const g = Object.fromEntries(fac.map(x => [x, new Set()]))
+  for (const a of al) g[a.faculty_id].add(a.project ? 'p:' + a.project : 'r:' + a.roll)
+  return Object.fromEntries(fac.map(x => [x, g[x].size]))
 }
+const d1 = (await call('/api/admin/data', { token: adm })).data
+assert.equal(d1.allotment.length, 136)
 assert.equal(d1.allotment.filter(a => a.track === 'CP').length, 36)
+assert.ok(Object.values(groupsOf(d1.allotment)).every(v => v <= 3), JSON.stringify(groupsOf(d1.allotment)))
+for (const r of ihRows) {
+  const x = d1.allotment.find(y => y.roll === r.roll)
+  assert.deepEqual([x.faculty_id, x.fixed, x.basis, x.project], [r.faculty_id, 1, 'In-house project', r.project])
+}
 const basis = {}; d1.allotment.forEach(a => basis[a.basis] = (basis[a.basis] || 0) + 1); console.log('basis', basis)
-// rank 1 MP is the official 9.99
-assert.equal(d1.allotment.find(a => a.track === 'MP' && a.rank === 1).roll, rolls[100])
 
-// manual override kept on re-run
-const target = d1.allotment.find(a => a.track === 'MP' && a.rank === 50)
-assert.equal((await call('/api/admin/allot/set', { method: 'POST', token: adm, body: { roll: target.roll, faculty_id: fac[31] } })).status, 200)
+// publish refused while MP students are unplaced
+assert.equal((await call('/api/admin/allot/publish', { method: 'POST', token: adm, body: { published: true } })).status, 409)
+// coordinator places them by hand (each as a group of one) with faculty who have room
+let g1 = groupsOf(d1.allotment)
+for (const roll of run.data.unplaced) {
+  const f = fac.reduce((a, b) => (g1[b] < g1[a] ? b : a))
+  assert.equal((await call('/api/admin/allot/set', { method: 'POST', token: adm, body: { roll, faculty_id: f } })).status, 200)
+  g1[f]++
+}
+// hand-set to another supervisor clears the project title; re-run keeps everything fixed
+const ih = ihRows.slice(0, 2)
+await call('/api/admin/allot/set', { method: 'POST', token: adm, body: { roll: ih[1].roll, faculty_id: fac[31] } })
 await call('/api/admin/allot/run', { method: 'POST', token: adm, body: {} })
 const d2 = (await call('/api/admin/data', { token: adm })).data
-assert.equal(d2.allotment.find(a => a.roll === target.roll).faculty_id, fac[31])
-
-// in-house project import: fixed, keeps basis + project on re-run; bad rows rejected
-const ih = d2.allotment.filter(a => a.track === 'MP' && a.roll !== target.roll).slice(0, 2)
-assert.equal((await call('/api/admin/allot/import', { method: 'POST', token: adm, body: { rows: [{ roll: '99XXX999', faculty_id: fac[0] }] } })).status, 400)
-assert.equal((await call('/api/admin/allot/import', { method: 'POST', token: adm, body: { rows: ih.map((a, i) => ({ roll: a.roll, faculty_id: fac[5], project: 'Project ' + i })) } })).status, 200)
-await call('/api/admin/allot/run', { method: 'POST', token: adm, body: {} })
-const d3 = (await call('/api/admin/data', { token: adm })).data
-for (const [i, a] of ih.entries()) {
-  const x = d3.allotment.find(y => y.roll === a.roll)
-  assert.deepEqual([x.faculty_id, x.fixed, x.basis, x.project], [fac[5], 1, 'In-house project', 'Project ' + i])
-}
-assert.equal(d3.allotment.find(y => y.roll === target.roll).project, null)
-// hand-set to another supervisor clears the project title
-await call('/api/admin/allot/set', { method: 'POST', token: adm, body: { roll: ih[1].roll, faculty_id: fac[6] } })
-assert.equal((await call('/api/admin/data', { token: adm })).data.allotment.find(y => y.roll === ih[1].roll).project, null)
+assert.equal(d2.allotment.length, 145)
+assert.equal(d2.allotment.find(y => y.roll === ih[1].roll).project, null)
+assert.equal(d2.allotment.find(y => y.roll === ih[1].roll).faculty_id, fac[31])
+assert.equal(d2.allotment.find(y => y.roll === ih[0].roll).project, 'Project 0')
 
 // publish refused when allotment is stale (a CP verified after the run)
 await call('/api/admin/cp/review', { method: 'POST', token: adm, body: { roll: cpRolls[38], status: 'verified' } })

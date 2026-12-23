@@ -112,7 +112,7 @@
       h('h2', 'Rules in brief'),
       h('ul.small', { style: 'padding-left:18px;margin:0' },
         h('li', 'CP (industry project) is counted only if your offer letter or confirmation e-mail is uploaded by the CP last date and verified by the coordinator. Otherwise you are allotted as MP.'),
-        h('li', 'Supervisors are allotted on merit (CPI up to Semester VI), in the order of your three choices. Each faculty member gets an equal number of CP students and an equal number of MP students, so your choices may be full.'),
+        h('li', 'Every faculty member supervises the same number of project groups (an in-house MP project of one or two students is one group; each CP student is one group). In-house MP projects are agreed with the supervisor. CP supervisors are allotted on merit (CPI up to Semester VI), in the order of your three choices, so your choices may be full.'),
         h('li', 'Enter your CPI exactly as on your grade card. It will be checked against the official record.'),
         h('li', 'For a CP, the company must agree to give you a defined design task. This is confirmed in writing before the NOC is issued.'),
         h('li', 'No change between CP and MP after the allotment is published. Change of project, supervisor or industry needs HoD permission and is allowed only up to 30 days from the start of Semester VIII.')))

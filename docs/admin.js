@@ -327,12 +327,19 @@
     const pending = D.cp.filter(c => c.status === 'submitted' && !testRolls.has(c.roll)).length
     const notChosen = D.students.filter(s => !s.choices_at && !s.is_test).length
     const active = D.faculty.filter(f => f.active)
+    // groups: an in-house project (1-2 students, same supervisor + title) is one group; every other student is one
+    const groupSets = Object.fromEntries(D.faculty.map(f => [f.id, new Set()]))
+    for (const a of D.allotment) if (groupSets[a.faculty_id]) groupSets[a.faculty_id].add(a.project ? 'p:' + a.project.trim().toLowerCase() : 'r:' + a.roll)
+    const nGroups = id => groupSets[id] ? groupSets[id].size : 0
+    const unplaced = D.students.filter(s => !s.is_test && !AL[s.roll])
+    const totalGroups = active.reduce((a, f) => a + nGroups(f.id), 0)
+    const target = active.length ? Math.max(1, Math.ceil((totalGroups + Math.ceil(unplaced.length / 2)) / active.length)) : 0
 
     const run = async () => {
       if (D.allotment.length && !confirm('Run the allotment again? Allotments you set by hand are kept; all others are recomputed.')) return
       try {
         const r = await A('/api/admin/allot/run', { method: 'POST', body: { keepFixed: true } })
-        toast(`Allotted ${r.count} students.`)
+        toast(`Allotted ${r.count} students; target ${r.summary.target} groups per faculty member.`)
         if (r.warnings.length) alert(r.warnings.join('\n'))
         await reload()
       } catch (e) { toast(e.message, true) }
@@ -346,10 +353,11 @@
     for (const a of D.allotment) if (counts[a.faculty_id]) counts[a.faculty_id][a.track].push(a.roll)
 
     const facTable = h('div.tablewrap', h('table',
-      h('thead', h('tr', h('th', 'Faculty'), h('th.num', 'CP'), h('th.num', 'MP'), h('th.num', 'Total'), h('th', 'Students'))),
+      h('thead', h('tr', h('th', 'Faculty'), h('th.num', 'CP'), h('th.num', 'MP'), h('th.num', 'Groups'), h('th.num', 'Room'), h('th', 'Students'))),
       h('tbody', D.faculty.filter(f => f.active || counts[f.id].CP.length + counts[f.id].MP.length).map(f => {
         const c = counts[f.id]
-        return h('tr', h('td', f.name), h('td.num', c.CP.length), h('td.num', c.MP.length), h('td.num', c.CP.length + c.MP.length),
+        const room = f.active ? Math.max(0, target - nGroups(f.id)) : 0
+        return h('tr', h('td', f.name), h('td.num', c.CP.length), h('td.num', c.MP.length), h('td.num', nGroups(f.id)), h('td.num', room || ''),
           h('td.small', [...c.CP.map(r => `${r} ${(S[r] || {}).name || ''} (CP)`), ...c.MP.map(r => `${r} ${(S[r] || {}).name || ''}`)].join('; ')))
       }))))
 
@@ -388,10 +396,12 @@
 
     return h('div',
       pending ? h('div.note.warn', `${pending} CP confirmation(s) are still awaiting verification. Unverified CP students are allotted as MP.`) : null,
-      notChosen ? h('div.note.warn', `${notChosen} student(s) have not submitted choices. They are placed last, with the faculty who have the fewest students.`) : null,
+      notChosen ? h('div.note.warn', `${notChosen} student(s) have not submitted choices. CP students without choices are placed last, with the faculty who have the fewest groups.`) : null,
+      D.allotment.length && unplaced.length ? h('div.note.warn', `${unplaced.length} MP student(s) have no in-house project yet and are not allotted (publishing needs everyone placed): `,
+        unplaced.map(s => `${s.roll} ${s.name}`).join('; '), `. Place each group of one or two by hand with a faculty member who has room (target ${target} groups).`) : null,
       h('div.card',
         h('h2', 'Allotment ', published ? h('span.badge.ok', 'Published') : D.allotment.length ? h('span.badge.info', 'Draft') : h('span.badge', 'Not run')),
-        h('p.sub', 'Merit order by CPI (official CPI if entered, else the student\'s entry); ties by earlier submission, then roll number. CP and MP are allotted separately, so that each faculty member gets an equal share of each. A student who finds all three choices full is placed with the faculty member who has the fewest students.'),
+        h('p.sub', 'Every faculty member gets the same number of project groups. An in-house MP project (one or two students) is one group; each CP student is one group. In-house projects are fixed first; CP students are then taken in merit order (official CPI if entered, else the student\'s entry; ties by earlier submission, then roll number) and given the first choice that is below the target number of groups. A CP student whose three choices are full goes to the faculty member with the fewest groups. MP students without an in-house project are not placed by the run.'),
         h('div.actions',
           h('button', { onclick: busy(run), disabled: published }, D.allotment.length ? 'Run again' : 'Run allotment'),
           published ? h('button.danger', { onclick: () => publish(false) }, 'Unpublish') : h('button', { onclick: () => publish(true), disabled: !D.allotment.length }, 'Publish to students'),

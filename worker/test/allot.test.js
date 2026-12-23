@@ -71,3 +71,26 @@ test('fewer students than faculty: at most one each', () => {
   const c = counts(computeAllotment({ students, faculty: F }).rows, 'CP')
   assert.deepEqual(c, { f0: 1, f1: 1, f2: 1 })
 })
+
+import { computeGroupAllotment } from '../src/allot.js'
+
+test('groups: in-house pairs count once, CP capped at target, free MP left out', () => {
+  const F = fac(3)
+  const fixed = {
+    A: { faculty_id: 'f0', project: 'P1' }, B: { faculty_id: 'f0', project: 'P1' },  // one group
+    C: { faculty_id: 'f0', project: 'P2' },                                             // second group
+    D: { faculty_id: 'f1', project: 'P3' },
+  }
+  const mp = ['A', 'B', 'C', 'D'].map(r => ({ roll: r, track: 'MP', cpi: 8, choices: [] }))
+  const cp = [1, 2, 3, 4].map(i => ({ roll: 'S' + i, track: 'CP', cpi: 10 - i, choices: ['f0', 'f1', 'f2'] }))
+  const free = [{ roll: 'M1', track: 'MP', cpi: 9, choices: ['f2'] }, { roll: 'M2', track: 'MP', cpi: 9, choices: [] }]
+  const { rows, groups, unplaced, summary } = computeGroupAllotment({ students: [...mp, ...cp, ...free], faculty: F, fixed })
+  assert.equal(summary.target, 3)               // (3 fixed groups + 4 CP + 1 MP group) / 3, rounded up
+  assert.deepEqual(groups, { f0: 3, f1: 3, f2: 1 })
+  assert.deepEqual(unplaced, ['M1', 'M2'])
+  assert.equal(summary.room, 2)
+  const by = Object.fromEntries(rows.map(r => [r.roll, r]))
+  assert.equal(by.S1.faculty_id, 'f0'); assert.equal(by.S2.faculty_id, 'f1'); assert.equal(by.S3.faculty_id, 'f1')
+  assert.equal(by.S4.faculty_id, 'f2'); assert.equal(by.S4.basis, 'Choice 3')
+  assert.equal(computeGroupAllotment({ students: [...mp, ...cp], faculty: F, fixed, target: 2 }).rows.find(r => r.roll === 'S1').faculty_id, 'f1')
+})

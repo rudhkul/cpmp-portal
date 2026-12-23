@@ -115,3 +115,78 @@ export function computeAllotment({ students, faculty, fixed = {} }) {
 
   return { rows, summary, warnings }
 }
+
+// Group-based rule (department decision, 23 Dec 2026): every faculty member ends up with the same
+// number of project GROUPS, `target` (default: total expected groups / faculty, rounded up).
+// An in-house MP group (one or two students on one project title) is one group; each CP student
+// is one group.
+//  * Fixed allotments (in-house projects, hand-set) are kept. Fixed students with the same
+//    supervisor and project title form one group; any other fixed student is a group alone.
+//  * CP students, in merit order, get the first of their choices with fewer than `target` groups.
+//    So a faculty member with 3 in-house groups and a target of 4 takes at most 1 CP student.
+//    Students whose choices are all full go to the faculty member with the fewest groups.
+//  * MP students without a fixed allotment are NOT placed: they still have to form a group of one
+//    or two and take an in-house project with a faculty member who has room (`groups` < target).
+export function groupKey(roll, fx) {
+  return fx.project ? `${fx.faculty_id}|${fx.project.trim().toLowerCase()}` : `${fx.faculty_id}|roll:${roll}`
+}
+
+export function computeGroupAllotment({ students, faculty, fixed = {}, target = null }) {
+  const fac = [...faculty].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || (a.name < b.name ? -1 : 1))
+  const facIds = new Set(fac.map(f => f.id))
+  const order = new Map(fac.map((f, i) => [f.id, i]))
+  const F = fac.length
+  const rows = []
+  const warnings = []
+  const unplaced = []
+  if (F === 0) return { rows, summary: {}, warnings: ['No active faculty members.'], unplaced, groups: {} }
+
+  const keys = Object.fromEntries(fac.map(f => [f.id, new Set()]))
+  const cpLoad = Object.fromEntries(fac.map(f => [f.id, 0]))
+  const freeCp = []
+  for (const s of students) {
+    const raw = fixed[s.roll]
+    const fx = typeof raw === 'string' ? { faculty_id: raw } : raw
+    if (fx && facIds.has(fx.faculty_id)) {
+      keys[fx.faculty_id].add(groupKey(s.roll, fx))
+      if (s.track === 'CP') cpLoad[fx.faculty_id]++
+      rows.push({ roll: s.roll, faculty_id: fx.faculty_id, track: s.track, basis: 'Set by coordinator', rank: null, fixed: true })
+      continue
+    }
+    if (fx) warnings.push(`${s.roll}: hand-set supervisor is no longer active; allotted again by the rules.`)
+    if (s.track === 'CP') freeCp.push(s)
+    else unplaced.push(s.roll)
+  }
+  const load = Object.fromEntries(fac.map(f => [f.id, keys[f.id].size]))
+  const fixedGroups = fac.reduce((a, f) => a + load[f.id], 0)
+  const expected = fixedGroups + freeCp.length + Math.ceil(unplaced.length / 2)
+  const T = Number.isInteger(target) && target > 0 ? target : Math.max(1, Math.ceil(expected / F))
+  for (const f of fac) if (load[f.id] > T) warnings.push(`${f.name} already has ${load[f.id]} groups (target ${T}).`)
+  const take = id => { load[id]++; cpLoad[id]++ }
+
+  freeCp.sort(rankOrder)
+  const rankOf = new Map(freeCp.map((s, i) => [s.roll, i + 1]))
+  const deferred = []
+  for (const s of freeCp) {
+    const choices = (s.choices || []).filter(Boolean)
+    let placed = null
+    for (let k = 0; k < choices.length; k++) {
+      if (facIds.has(choices[k]) && load[choices[k]] < T) { take(choices[k]); placed = { faculty_id: choices[k], basis: `Choice ${k + 1}` }; break }
+    }
+    if (placed) rows.push({ roll: s.roll, track: 'CP', rank: rankOf.get(s.roll), ...placed })
+    else deferred.push(s)
+  }
+  for (const s of deferred) {
+    const cand = [...fac].sort((a, b) => load[a.id] - load[b.id] || cpLoad[a.id] - cpLoad[b.id] || order.get(a.id) - order.get(b.id))
+    const id = cand[0].id
+    if (load[id] >= T) warnings.push(`CP: ${s.roll} placed above the target of ${T} groups.`)
+    take(id)
+    rows.push({ roll: s.roll, faculty_id: id, track: 'CP', rank: rankOf.get(s.roll),
+      basis: (s.choices || []).some(Boolean) ? 'Auto (choices full)' : 'Auto (no choices)' })
+  }
+  const noCpi = freeCp.filter(s => effectiveCpi(s) === null).length
+  if (noCpi) warnings.push(`CP: ${noCpi} student(s) without CPI were placed last.`)
+  const room = fac.reduce((a, f) => a + Math.max(0, T - load[f.id]), 0)
+  if (unplaced.length) warnings.push(`MP: ${unplaced.length} student(s) have no in-house project yet and are not allotted; ${room} group place(s) left at a target of ${T}.`)
+  return { rows, summary: { target: T, faculty: F, cp: freeCp.length, fixedGroups, room }, warnings, unplaced, groups: load }
+}

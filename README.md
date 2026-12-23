@@ -7,7 +7,14 @@ Portal for the B.Tech. Mechanical Engineering Major Project (MP) and Comprehensi
 
 ## Allotment rule
 
-CP (verified only) and MP students are allotted separately. Within each, students are taken in order of CPI (official CPI if entered, otherwise the student's entry; ties by earlier submission, then roll number) and given the first of their three choices that still has a seat. With *n* students and *F* active faculty, each faculty member gets ⌊n/F⌋ or ⌊n/F⌋+1 students of that type. Students whose choices are full, or who gave none, are placed with the faculty member who has the fewest. Allotments set by hand are kept on re-runs.
+Every faculty member gets the same number of project groups (department decision, Dec 2026). An in-house MP project with one or two students is one group; each verified CP student is one group.
+
+1. In-house MP projects agreed with supervisors are imported as fixed allotments with their project title (`POST /api/admin/allot/import`). Students with the same supervisor and title form one group.
+2. The target is the expected number of groups divided by the number of active faculty, rounded up.
+3. CP students are taken in order of CPI (official CPI if entered, otherwise the student's entry; ties by earlier submission, then roll number) and given the first of their three choices whose supervisor is below the target. A faculty member with 3 in-house groups and a target of 4 therefore takes at most one CP student. Students whose choices are full, or who gave none, go to the faculty member with the fewest groups.
+4. MP students without an in-house project are not placed by the run; the coordinator places them (as groups of one or two) with faculty who still have room. Publishing needs every student placed.
+
+Allotments set by hand or imported are kept on re-runs.
 
 ## Structure
 

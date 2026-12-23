@@ -225,7 +225,7 @@ async function me(env, sess) {
       choice1, choice2, choice3, choices_at, updated_at FROM students WHERE roll = ?`).bind(sess.sub),
     env.DB.prepare('SELECT * FROM cp_submissions WHERE roll = ?').bind(sess.sub),
     env.DB.prepare("SELECT value FROM settings WHERE key = 'published'"),
-    env.DB.prepare(`SELECT a.track, a.faculty_id, f.name AS faculty_name, f.email AS faculty_email
+    env.DB.prepare(`SELECT a.track, a.faculty_id, a.project, f.name AS faculty_name, f.email AS faculty_email
         FROM allotment a LEFT JOIN faculty f ON f.id = a.faculty_id WHERE a.roll = ?`).bind(sess.sub),
   ])
   const published = set.results[0]?.value === '1'
@@ -395,7 +395,7 @@ async function sendFileByLink(env, t) {
 async function allotmentList(env) {
   const settings = await getSettings(env)
   if (settings.published !== '1') throw new HttpError(403, 'The allotment is not published yet.')
-  const { results } = await env.DB.prepare(`SELECT a.roll, s.name, a.track, f.name AS faculty_name
+  const { results } = await env.DB.prepare(`SELECT a.roll, s.name, a.track, a.project, f.name AS faculty_name
       FROM allotment a JOIN students s ON s.roll = a.roll LEFT JOIN faculty f ON f.id = a.faculty_id
       WHERE COALESCE(s.is_test, 0) = 0
       ORDER BY f.sort, f.name, a.track, a.roll`).all()
@@ -551,17 +551,19 @@ async function adminRunAllotment(request, env) {
   const students = await effectiveStudents(env)
   const faculty = await activeFaculty(env)
   const fixed = {}
+  const kept = {}
   if (keepFixed) {
-    const { results } = await env.DB.prepare('SELECT roll, faculty_id FROM allotment WHERE fixed = 1').all()
-    for (const r of results) fixed[r.roll] = r.faculty_id
+    const { results } = await env.DB.prepare('SELECT roll, faculty_id, basis, project FROM allotment WHERE fixed = 1').all()
+    for (const r of results) { fixed[r.roll] = r.faculty_id; kept[r.roll] = r }
   }
   if (!faculty.length) throw new HttpError(400, 'No active faculty. Tick at least one faculty member first.')
   const { rows, summary, warnings } = computeAllotment({ students, faculty, fixed })
   const at = nowIso()
   const stmts = [env.DB.prepare('DELETE FROM allotment')]
   for (const r of rows) {
-    stmts.push(env.DB.prepare('INSERT INTO allotment (roll, faculty_id, track, basis, rank, fixed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(r.roll, r.faculty_id, r.track, r.basis, r.rank, r.fixed ? 1 : 0, at))
+    const k = r.fixed ? kept[r.roll] : null
+    stmts.push(env.DB.prepare('INSERT INTO allotment (roll, faculty_id, track, basis, rank, fixed, created_at, project) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(r.roll, r.faculty_id, r.track, k?.basis || r.basis, r.rank, r.fixed ? 1 : 0, at, k?.project || null))
   }
   await env.DB.batch(stmts)
   await audit(env, 'admin', 'allot-run', { count: rows.length, keepFixed })
@@ -584,10 +586,40 @@ async function adminSetAllotment(request, env) {
   const [s] = (await effectiveStudents(env)).filter(x => x.roll === roll)
   if (!s) throw new HttpError(404, 'Roll number not found.')
   await env.DB.prepare(`INSERT INTO allotment (roll, faculty_id, track, basis, rank, fixed, created_at) VALUES (?, ?, ?, 'Set by coordinator', NULL, 1, ?)
-      ON CONFLICT(roll) DO UPDATE SET faculty_id = excluded.faculty_id, track = excluded.track, basis = excluded.basis, rank = NULL, fixed = 1`)
+      ON CONFLICT(roll) DO UPDATE SET faculty_id = excluded.faculty_id, track = excluded.track, basis = excluded.basis, rank = NULL, fixed = 1,
+        project = CASE WHEN allotment.faculty_id = excluded.faculty_id THEN allotment.project ELSE NULL END`)
     .bind(roll, fid, s.track, nowIso()).run()
   await audit(env, 'admin', 'allot-set', { roll, faculty: fid })
   return { ok: true }
+}
+
+// Bulk import of supervisor + project pairs agreed outside the portal (e.g. the in-house MP project list).
+// Each row becomes a fixed allotment, kept on every re-run.
+async function adminImportAllotment(request, env) {
+  const settings = await getSettings(env)
+  if (settings.published === '1') throw new HttpError(409, 'Unpublish the allotment before changing it.')
+  const body = await readJson(request)
+  const list = Array.isArray(body.rows) ? body.rows : []
+  if (!list.length) throw new HttpError(400, 'No rows given.')
+  const basis = str(body.basis, 60) || 'In-house project'
+  const fac = new Set((await activeFaculty(env)).map(f => f.id))
+  const eff = new Map((await effectiveStudents(env)).map(s => [s.roll, s]))
+  const errors = []
+  for (const r of list) {
+    const roll = normRoll(r.roll)
+    if (!eff.has(roll)) errors.push(`${roll}: not on the student list`)
+    else if (!fac.has(str(r.faculty_id, 80))) errors.push(`${roll}: unknown or inactive faculty ${r.faculty_id}`)
+  }
+  if (errors.length) throw new HttpError(400, errors.join('; '))
+  const at = nowIso()
+  await env.DB.batch(list.map(r => {
+    const roll = normRoll(r.roll)
+    return env.DB.prepare(`INSERT INTO allotment (roll, faculty_id, track, basis, rank, fixed, created_at, project) VALUES (?, ?, ?, ?, NULL, 1, ?, ?)
+        ON CONFLICT(roll) DO UPDATE SET faculty_id = excluded.faculty_id, track = excluded.track, basis = excluded.basis, rank = NULL, fixed = 1, project = excluded.project`)
+      .bind(roll, str(r.faculty_id, 80), eff.get(roll).track, basis, at, str(r.project, 300) || null)
+  }))
+  await audit(env, 'admin', 'allot-import', { count: list.length, basis })
+  return { ok: true, count: list.length }
 }
 
 async function adminPublish(request, env) {
@@ -671,6 +703,7 @@ async function route(request, env, cors) {
     if (path === '/api/admin/faculty' && m === 'POST') return adminFaculty(request, env)
     if (path === '/api/admin/allot/run' && m === 'POST') return adminRunAllotment(request, env)
     if (path === '/api/admin/allot/set' && m === 'POST') return adminSetAllotment(request, env)
+    if (path === '/api/admin/allot/import' && m === 'POST') return adminImportAllotment(request, env)
     if (path === '/api/admin/allot/publish' && m === 'POST') return adminPublish(request, env)
     if (path === '/api/admin/audit' && m === 'GET') return adminAudit(env)
   }

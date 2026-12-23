@@ -142,6 +142,7 @@
       h('span.step', 'Result'),
       h('h2', `Your project supervisor: ${a.faculty_name || '(not allotted)'}`),
       h('p.sub', `Project type: ${a.track === 'CP' ? 'Comprehensive Project (industry)' : 'Major Project (in-house)'}${a.faculty_email ? ' · ' + a.faculty_email : ''}`),
+      a.project ? h('p', h('b', 'Project: '), a.project) : null,
       h('p', 'Meet your supervisor in the coming days to prepare the draft Design Brief. The project starts in the first week of January 2027.'),
       h('div.actions', h('button.ghost', { onclick: showFullList }, 'View the full allotment list')))
   }
@@ -159,9 +160,9 @@
         h('div.actions', { style: 'margin:0 0 12px' }, h('button.ghost', { onclick: renderDashboard }, 'Back')),
         h('h2', 'Supervisor allotment 2026-27'),
         h('div.tablewrap', h('table',
-          h('thead', h('tr', h('th', 'Supervisor'), h('th', 'Type'), h('th', 'Roll no.'), h('th', 'Name'))),
+          h('thead', h('tr', h('th', 'Supervisor'), h('th', 'Type'), h('th', 'Roll no.'), h('th', 'Name'), h('th', 'Project'))),
           h('tbody', [...groups.entries()].flatMap(([fac, list]) => list.map((r, i) =>
-            h('tr', h('td', i === 0 ? fac : ''), h('td', r.track), h('td', r.roll), h('td', r.name)))))))))
+            h('tr', h('td', i === 0 ? fac : ''), h('td', r.track), h('td', r.roll), h('td', r.name), h('td.small', r.project || '')))))))))
     } catch (e) { toast(e.message, true) }
   }
 

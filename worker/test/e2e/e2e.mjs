@@ -173,6 +173,21 @@ await call('/api/admin/allot/run', { method: 'POST', token: adm, body: {} })
 const d2 = (await call('/api/admin/data', { token: adm })).data
 assert.equal(d2.allotment.find(a => a.roll === target.roll).faculty_id, fac[31])
 
+// in-house project import: fixed, keeps basis + project on re-run; bad rows rejected
+const ih = d2.allotment.filter(a => a.track === 'MP' && a.roll !== target.roll).slice(0, 2)
+assert.equal((await call('/api/admin/allot/import', { method: 'POST', token: adm, body: { rows: [{ roll: '99XXX999', faculty_id: fac[0] }] } })).status, 400)
+assert.equal((await call('/api/admin/allot/import', { method: 'POST', token: adm, body: { rows: ih.map((a, i) => ({ roll: a.roll, faculty_id: fac[5], project: 'Project ' + i })) } })).status, 200)
+await call('/api/admin/allot/run', { method: 'POST', token: adm, body: {} })
+const d3 = (await call('/api/admin/data', { token: adm })).data
+for (const [i, a] of ih.entries()) {
+  const x = d3.allotment.find(y => y.roll === a.roll)
+  assert.deepEqual([x.faculty_id, x.fixed, x.basis, x.project], [fac[5], 1, 'In-house project', 'Project ' + i])
+}
+assert.equal(d3.allotment.find(y => y.roll === target.roll).project, null)
+// hand-set to another supervisor clears the project title
+await call('/api/admin/allot/set', { method: 'POST', token: adm, body: { roll: ih[1].roll, faculty_id: fac[6] } })
+assert.equal((await call('/api/admin/data', { token: adm })).data.allotment.find(y => y.roll === ih[1].roll).project, null)
+
 // publish refused when allotment is stale (a CP verified after the run)
 await call('/api/admin/cp/review', { method: 'POST', token: adm, body: { roll: cpRolls[38], status: 'verified' } })
 assert.equal((await call('/api/admin/allot/publish', { method: 'POST', token: adm, body: { published: true } })).status, 409)
@@ -181,6 +196,8 @@ await call('/api/admin/cp/review', { method: 'POST', token: adm, body: { roll: c
 assert.equal((await call('/api/admin/allot/publish', { method: 'POST', token: adm, body: { published: true } })).status, 200)
 const me1 = (await call('/api/me', { token: tokens[rolls[1]] })).data
 assert.ok(me1.allotment && me1.allotment.faculty_name)
+const meIh = (await call('/api/me', { token: tokens[ih[0].roll] })).data
+if (meIh.allotment) assert.equal(meIh.allotment.project, 'Project 0')
 const list = await call('/api/allotment', { token: tokens[rolls[1]] })
 assert.equal(list.data.rows.length, 145)
 assert.equal((await call('/api/me/choices', { method: 'POST', token: tokens[rolls[2]], body: { track: 'MP', cpi: 8, phone: '9876543210', choice1: fac[0], choice2: fac[1], choice3: fac[2] } })).status, 403)

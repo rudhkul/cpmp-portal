@@ -63,8 +63,10 @@ CREATE TABLE IF NOT EXISTS allotment (
   basis       TEXT,
   rank        INTEGER,
   fixed       INTEGER DEFAULT 0,
-  created_at  TEXT
+  created_at  TEXT,
+  project     TEXT   -- project title, when known (e.g. in-house MP list)
 );
+-- existing databases: ALTER TABLE allotment ADD COLUMN project TEXT;
 
 CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,

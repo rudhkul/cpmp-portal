@@ -126,14 +126,14 @@
     const rows = [['Roll no.', 'Name', 'Division', 'E-mail', 'Mobile', 'Declared type', 'Allotted as', 'CPI (student)', 'CPI (official)',
       'Choice 1', 'Choice 2', 'Choice 3', 'Choices saved', 'CP status', 'NOC issued', 'Company', 'Location', 'Project area', 'Design task',
       'Industry supervisor', 'Designation', 'Ind. sup. e-mail', 'Ind. sup. phone', 'Start', 'End', 'Stipend', 'Document', 'Document date',
-      'CP remark', 'Supervisor', 'Allotment basis', 'Merit rank']]
+      'CP remark', 'Supervisor', 'Allotment basis', 'Merit rank', 'Project title']]
     for (const s of D.students.filter(x => !x.is_test)) {
       const c = C[s.roll] || {}; const a = AL[s.roll] || {}
       rows.push([s.roll, s.name, s.division, s.email, s.phone, s.track, a.track || effTrack(s), s.cpi, s.cpi_official,
         (F[s.choice1] || {}).name, (F[s.choice2] || {}).name, (F[s.choice3] || {}).name, s.choices_at ? fmtDateTime(s.choices_at) : '',
         c.status, c.noc_issued ? 'Yes' : '', c.company, c.location, c.project_area, c.design_task, c.ind_sup_name, c.ind_sup_desig,
         c.ind_sup_email, c.ind_sup_phone, c.start_date, c.end_date, c.stipend, c.evidence_type, c.confirmed_on, c.remark,
-        (F[a.faculty_id] || {}).name, a.basis, a.rank])
+        (F[a.faculty_id] || {}).name, a.basis, a.rank, a.project])
     }
     csvDownload(`CP_MP_all_data_${new Date().toISOString().slice(0, 10)}.csv`, rows)
   }
@@ -365,7 +365,7 @@
       const ch = [s.choice1, s.choice2, s.choice3].map(x => (F[x] || {}).name || '-')
       return h('tr',
         h('td', a.track), h('td.num', a.rank ?? ''), h('td', a.roll), h('td', s.name || ''),
-        h('td.num', s.cpi_official ?? s.cpi ?? ''), h('td.small', ch.join(' | ')), h('td', sel),
+        h('td.num', s.cpi_official ?? s.cpi ?? ''), h('td.small', ch.join(' | ')), h('td', sel), h('td.small', a.project || ''),
         h('td.small', a.basis, a.fixed ? ' ' : null, a.fixed ? h('button.small.ghost', {
           disabled: published,
           onclick: async () => { try { await A('/api/admin/allot/set', { method: 'POST', body: { roll: a.roll, faculty_id: '' } }); toast('Released; it will be recomputed on the next run.'); await reload() } catch (e) { toast(e.message, true) } },
@@ -373,13 +373,13 @@
     })
 
     const exportFacultyWise = () => {
-      const rows = [['Supervisor', 'Supervisor e-mail', 'Type', 'Roll no.', 'Name', 'Student e-mail', 'Mobile', 'Company (CP)', 'Basis']]
+      const rows = [['Supervisor', 'Supervisor e-mail', 'Type', 'Roll no.', 'Name', 'Student e-mail', 'Mobile', 'Company (CP)', 'Project title', 'Basis']]
       const C = cpMap()
       for (const f of D.faculty) {
         for (const t of ['CP', 'MP']) {
           for (const r of counts[f.id][t]) {
             const s = S[r] || {}
-            rows.push([f.name, f.email, t, r, s.name, s.email, s.phone, t === 'CP' ? (C[r] || {}).company : '', (AL[r] || {}).basis])
+            rows.push([f.name, f.email, t, r, s.name, s.email, s.phone, t === 'CP' ? (C[r] || {}).company : '', (AL[r] || {}).project, (AL[r] || {}).basis])
           }
         }
       }
@@ -398,9 +398,9 @@
           h('button.ghost', { onclick: exportFacultyWise, disabled: !D.allotment.length }, 'Download faculty-wise list (CSV)'))),
       D.allotment.length ? h('div',
         h('div.card', h('h2', 'Faculty-wise'), facTable),
-        h('div.card', h('h2', 'Student-wise'), h('p.sub', 'Changing a supervisor here marks the allotment as set by hand; it is kept when the allotment is run again.'),
+        h('div.card', h('h2', 'Student-wise'), h('p.sub', 'Changing a supervisor here marks the allotment as set by hand; it is kept when the allotment is run again. In-house project allotments are kept too; a new supervisor clears the project title.'),
           h('div.tablewrap', h('table',
-            h('thead', h('tr', ['Type', 'Rank', 'Roll no.', 'Name', 'CPI', 'Choices', 'Supervisor', 'Basis'].map(t => h('th', t)))),
+            h('thead', h('tr', ['Type', 'Rank', 'Roll no.', 'Name', 'CPI', 'Choices', 'Supervisor', 'Project', 'Basis'].map(t => h('th', t)))),
             h('tbody', studentRows))))) : null)
   }
 

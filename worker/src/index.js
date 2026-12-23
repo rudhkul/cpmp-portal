@@ -586,11 +586,17 @@ async function adminSetAllotment(request, env) {
   if (!f) throw new HttpError(400, 'Unknown or inactive faculty member.')
   const [s] = (await effectiveStudents(env)).filter(x => x.roll === roll)
   if (!s) throw new HttpError(404, 'Roll number not found.')
-  await env.DB.prepare(`INSERT INTO allotment (roll, faculty_id, track, basis, rank, fixed, created_at) VALUES (?, ?, ?, 'Set by coordinator', NULL, 1, ?)
-      ON CONFLICT(roll) DO UPDATE SET faculty_id = excluded.faculty_id, track = excluded.track, basis = excluded.basis, rank = NULL, fixed = 1,
-        project = CASE WHEN allotment.faculty_id = excluded.faculty_id THEN allotment.project ELSE NULL END`)
-    .bind(roll, fid, s.track, nowIso()).run()
-  await audit(env, 'admin', 'allot-set', { roll, faculty: fid })
+  // project: given -> set it (students with the same supervisor and title are one group);
+  // not given -> kept if the supervisor is unchanged, cleared otherwise.
+  const hasProject = body.project !== undefined
+  const project = hasProject ? (str(body.project, 300) || null) : null
+  await env.DB.prepare(`INSERT INTO allotment (roll, faculty_id, track, basis, rank, fixed, created_at, project) VALUES (?, ?, ?, 'Set by coordinator', NULL, 1, ?, ?)
+      ON CONFLICT(roll) DO UPDATE SET track = excluded.track, rank = NULL, fixed = 1,
+        basis = CASE WHEN allotment.faculty_id = excluded.faculty_id AND allotment.fixed = 1 THEN allotment.basis ELSE excluded.basis END,
+        project = CASE WHEN ? THEN excluded.project WHEN allotment.faculty_id = excluded.faculty_id THEN allotment.project ELSE NULL END,
+        faculty_id = excluded.faculty_id`)
+    .bind(roll, fid, s.track, nowIso(), project, hasProject ? 1 : 0).run()
+  await audit(env, 'admin', 'allot-set', { roll, faculty: fid, project: hasProject ? project : undefined })
   return { ok: true }
 }
 

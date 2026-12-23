@@ -351,34 +351,63 @@
 
     const counts = Object.fromEntries(D.faculty.map(f => [f.id, { CP: [], MP: [] }]))
     for (const a of D.allotment) if (counts[a.faculty_id]) counts[a.faculty_id][a.track].push(a.roll)
+    const C0 = cpMap()
+    const stu = r => `${r} ${(S[r] || {}).name || ''}`
+    // per faculty: in-house groups (same title = one group) and CP students
+    const groupsOf = id => {
+      const mp = new Map()
+      for (const a of D.allotment.filter(x => x.faculty_id === id && x.track === 'MP')) {
+        const k = a.project ? 'p:' + a.project.trim().toLowerCase() : 'r:' + a.roll
+        if (!mp.has(k)) mp.set(k, { project: a.project, rolls: [] })
+        mp.get(k).rolls.push(a.roll)
+      }
+      return { mp: [...mp.values()], cp: counts[id].CP }
+    }
 
-    const facTable = h('div.tablewrap', h('table',
-      h('thead', h('tr', h('th', 'Faculty'), h('th.num', 'CP'), h('th.num', 'MP'), h('th.num', 'Groups'), h('th.num', 'Room'), h('th', 'Students'))),
+    const facTable = h('div.tablewrap', { style: 'max-height:none' }, h('table',
+      h('thead', h('tr', h('th', 'Faculty'), h('th.num', 'In-house groups'), h('th.num', 'CP'), h('th.num', 'Total groups'), h('th.num', 'Room'), h('th', 'Groups'))),
       h('tbody', D.faculty.filter(f => f.active || counts[f.id].CP.length + counts[f.id].MP.length).map(f => {
-        const c = counts[f.id]
+        const g = groupsOf(f.id)
         const room = f.active ? Math.max(0, target - nGroups(f.id)) : 0
-        return h('tr', h('td', f.name), h('td.num', c.CP.length), h('td.num', c.MP.length), h('td.num', nGroups(f.id)), h('td.num', room || ''),
-          h('td.small', [...c.CP.map(r => `${r} ${(S[r] || {}).name || ''} (CP)`), ...c.MP.map(r => `${r} ${(S[r] || {}).name || ''}`)].join('; ')))
+        return h('tr', h('td', f.name), h('td.num', g.mp.length || ''), h('td.num', g.cp.length || ''), h('td.num', h('b', nGroups(f.id))),
+          h('td.num', room ? h('span.badge.info', room) : ''),
+          h('td.small',
+            g.mp.map(x => h('div', h('b', 'MP: '), x.project ? x.project + ' — ' : '(no title) — ', x.rolls.map(stu).join(', '))),
+            g.cp.map(r => h('div', h('b', 'CP: '), stu(r), (C0[r] || {}).company ? ` (${C0[r].company})` : ''))))
       }))))
 
     const facOptions = sel => [
-      ...(active.some(f => f.id === sel) ? [] : [h('option', { value: sel || '', disabled: true, selected: true }, `${(F[sel] || {}).name || '-'} (inactive)`)]),
+      ...(sel && !active.some(f => f.id === sel) ? [h('option', { value: sel, disabled: true, selected: true }, `${(F[sel] || {}).name || '-'} (inactive)`)] : []),
+      ...(sel ? [] : [h('option', { value: '', disabled: true, selected: true }, '— not allotted —')]),
       ...active.map(f => h('option', { value: f.id, selected: sel === f.id }, f.name))]
-    const studentRows = [...D.allotment].sort((a, b) => a.track.localeCompare(b.track) || (a.rank ?? 999) - (b.rank ?? 999)).map(a => {
-      const s = S[a.roll] || {}
-      const sel = h('select', { disabled: published }, facOptions(a.faculty_id))
-      sel.addEventListener('change', async () => {
-        try { await A('/api/admin/allot/set', { method: 'POST', body: { roll: a.roll, faculty_id: sel.value } }); toast(`${a.roll} set by hand.`); await reload() } catch (e) { toast(e.message, true) }
+    const setAllot = async (roll, body, msg) => {
+      try { await A('/api/admin/allot/set', { method: 'POST', body: { roll, ...body } }); toast(msg); await reload() } catch (e) { toast(e.message, true) }
+    }
+    const studentRow = (s, a) => {
+      const track = a ? a.track : 'MP'
+      const sel = h('select', { disabled: published }, facOptions(a && a.faculty_id))
+      const proj = track === 'MP' ? h('input', { value: (a && a.project) || '', placeholder: 'Project title', disabled: published, style: 'min-width:16em' }) : null
+      sel.addEventListener('change', () => setAllot(s.roll, proj ? { faculty_id: sel.value, project: proj.value } : { faculty_id: sel.value }, `${s.roll} set by hand.`))
+      if (proj) proj.addEventListener('change', () => {
+        if (!sel.value) { toast('Choose the supervisor first.', true); return }
+        setAllot(s.roll, { faculty_id: sel.value, project: proj.value }, `${s.roll}: project saved.`)
       })
       const ch = [s.choice1, s.choice2, s.choice3].map(x => (F[x] || {}).name || '-')
-      return h('tr',
-        h('td', a.track), h('td.num', a.rank ?? ''), h('td', a.roll), h('td', s.name || ''),
-        h('td.num', s.cpi_official ?? s.cpi ?? ''), h('td.small', ch.join(' | ')), h('td', sel), h('td.small', a.project || ''),
-        h('td.small', a.basis, a.fixed ? ' ' : null, a.fixed ? h('button.small.ghost', {
+      return h(a ? 'tr' : 'tr.warnrow', { style: a ? null : 'background:#fff7e0' },
+        h('td', track), h('td.num', (a && a.rank) ?? ''), h('td', s.roll), h('td', s.name || ''),
+        h('td.num', s.cpi_official ?? s.cpi ?? ''), h('td.small', ch.join(' | ')), h('td', sel), h('td.small', proj || (a && a.project) || ''),
+        h('td.small', a ? a.basis : 'Not allotted', a && a.fixed && track === 'CP' ? ' ' : null, a && a.fixed && track === 'CP' ? h('button.small.ghost', {
           disabled: published,
-          onclick: async () => { try { await A('/api/admin/allot/set', { method: 'POST', body: { roll: a.roll, faculty_id: '' } }); toast('Released; it will be recomputed on the next run.'); await reload() } catch (e) { toast(e.message, true) } },
+          onclick: () => setAllot(s.roll, { faculty_id: '' }, 'Released; it will be recomputed on the next run.'),
         }, 'release') : null))
-    })
+    }
+    const fsort = id => (F[id] || {}).sort ?? 999
+    const mpRows = D.allotment.filter(a => a.track === 'MP')
+      .sort((a, b) => fsort(a.faculty_id) - fsort(b.faculty_id) || (a.project || '~').localeCompare(b.project || '~') || a.roll.localeCompare(b.roll))
+    const cpRows = D.allotment.filter(a => a.track === 'CP').sort((a, b) => (a.rank ?? 999) - (b.rank ?? 999) || a.roll.localeCompare(b.roll))
+    const studentTable = list => h('div.tablewrap', { style: 'max-height:none' }, h('table',
+      h('thead', h('tr', ['Type', 'Rank', 'Roll no.', 'Name', 'CPI', 'Choices', 'Supervisor', 'Project', 'Basis'].map(t => h('th', t)))),
+      h('tbody', list)))
 
     const exportFacultyWise = () => {
       const rows = [['Supervisor', 'Supervisor e-mail', 'Type', 'Roll no.', 'Name', 'Student e-mail', 'Mobile', 'Company (CP)', 'Project title', 'Basis']]
@@ -398,7 +427,7 @@
       pending ? h('div.note.warn', `${pending} CP confirmation(s) are still awaiting verification. Unverified CP students are allotted as MP.`) : null,
       notChosen ? h('div.note.warn', `${notChosen} student(s) have not submitted choices. CP students without choices are placed last, with the faculty who have the fewest groups.`) : null,
       D.allotment.length && unplaced.length ? h('div.note.warn', `${unplaced.length} MP student(s) have no in-house project yet and are not allotted (publishing needs everyone placed): `,
-        unplaced.map(s => `${s.roll} ${s.name}`).join('; '), `. Place each group of one or two by hand with a faculty member who has room (target ${target} groups).`) : null,
+        'they are listed below the faculty-wise table.') : null,
       h('div.card',
         h('h2', 'Allotment ', published ? h('span.badge.ok', 'Published') : D.allotment.length ? h('span.badge.info', 'Draft') : h('span.badge', 'Not run')),
         h('p.sub', 'Every faculty member gets the same number of project groups. An in-house MP project (one or two students) is one group; each CP student is one group. In-house projects are fixed first; CP students are then taken in merit order (official CPI if entered, else the student\'s entry; ties by earlier submission, then roll number) and given the first choice that is below the target number of groups. A CP student whose three choices are full goes to the faculty member with the fewest groups. MP students without an in-house project are not placed by the run.'),
@@ -407,11 +436,17 @@
           published ? h('button.danger', { onclick: () => publish(false) }, 'Unpublish') : h('button', { onclick: () => publish(true), disabled: !D.allotment.length }, 'Publish to students'),
           h('button.ghost', { onclick: exportFacultyWise, disabled: !D.allotment.length }, 'Download faculty-wise list (CSV)'))),
       D.allotment.length ? h('div',
-        h('div.card', h('h2', 'Faculty-wise'), facTable),
-        h('div.card', h('h2', 'Student-wise'), h('p.sub', 'Changing a supervisor here marks the allotment as set by hand; it is kept when the allotment is run again. In-house project allotments are kept too; a new supervisor clears the project title.'),
-          h('div.tablewrap', h('table',
-            h('thead', h('tr', ['Type', 'Rank', 'Roll no.', 'Name', 'CPI', 'Choices', 'Supervisor', 'Project', 'Basis'].map(t => h('th', t)))),
-            h('tbody', studentRows))))) : null)
+        h('div.card', h('h2', `Faculty-wise (target ${target} groups each)`),
+          h('p.sub', 'An in-house MP project (one or two students) is one group; each CP student is one group. Room = groups still open up to the target.'), facTable),
+        unplaced.length ? h('div.card', h('h2', `MP students without a project (${unplaced.length})`),
+          h('p.sub', 'Choose a supervisor with room and type the project title. Two students with the same supervisor and the same title form one group.'),
+          studentTable(unplaced.map(s => studentRow(s, null)))) : null,
+        h('div.card', h('h2', `In-house MP groups (${mpRows.length} students)`),
+          h('p.sub', 'Kept when the allotment is run again. Changing the supervisor clears the title unless you type it again.'),
+          studentTable(mpRows.map(a => studentRow(S[a.roll] || { roll: a.roll }, a)))),
+        h('div.card', h('h2', `CP students (${cpRows.length}), in merit order`),
+          h('p.sub', 'Changing a supervisor here marks the allotment as set by hand; it is kept when the allotment is run again.'),
+          studentTable(cpRows.map(a => studentRow(S[a.roll] || { roll: a.roll }, a))))) : null)
   }
 
   // ── faculty ──────────────────────────────────────────────────────────

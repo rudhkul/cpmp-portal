@@ -187,6 +187,18 @@ for (const roll of run.data.unplaced) {
   assert.equal((await call('/api/admin/allot/set', { method: 'POST', token: adm, body: { roll, faculty_id: f } })).status, 200)
   g1[f]++
 }
+// two hand-placed students given the same title form one group
+{
+  const [u1, u2] = run.data.unplaced
+  for (const roll of [u1, u2]) assert.equal((await call('/api/admin/allot/set', { method: 'POST', token: adm, body: { roll, faculty_id: fac[0], project: 'Shared title' } })).status, 200)
+  const dd = (await call('/api/admin/data', { token: adm })).data
+  const pair = dd.allotment.filter(y => y.project === 'Shared title')
+  assert.equal(pair.length, 2); assert.ok(pair.every(y => y.faculty_id === fac[0] && y.fixed === 1))
+  // same supervisor re-selected without a title keeps the title; in-house basis kept
+  await call('/api/admin/allot/set', { method: 'POST', token: adm, body: { roll: ihRows[2].roll, faculty_id: ihRows[2].faculty_id } })
+  const k = (await call('/api/admin/data', { token: adm })).data.allotment.find(y => y.roll === ihRows[2].roll)
+  assert.deepEqual([k.project, k.basis], [ihRows[2].project, 'In-house project'])
+}
 // hand-set to another supervisor clears the project title; re-run keeps everything fixed
 const ih = ihRows.slice(0, 2)
 await call('/api/admin/allot/set', { method: 'POST', token: adm, body: { roll: ih[1].roll, faculty_id: fac[31] } })
